@@ -2,12 +2,14 @@ import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import { MemoryRouter, useNavigate } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 
 import { ToastList, ToastProvider, ToastStateProvider, ToastViewport } from '@/components/ui/Toast';
 import { TooltipProvider } from '@/components/ui/Tooltip';
+import { SchemaDataType } from '@/hooks/useProviderSchema';
 import type { ApiIndexer, ApiIndexerConnection, IndexerFeedItem, ConfiguredConnectionRow } from '@/hooks/useIndexers';
+import { createTestQueryClient } from '@/test/providerTypesTestQueryClient';
 
 import { IndexersPage } from './IndexersPage';
 
@@ -80,7 +82,7 @@ const mockFeeds: IndexerFeedItem[] = [
     },
 ];
 
-const mockTestSettings = vi.fn().mockResolvedValue({ success: true, message: 'Connected.' });
+const mockCreateIndexer = vi.fn().mockResolvedValue(mockIndexers[0]);
 const mockTestConnection = vi.fn().mockResolvedValue({ success: true, message: 'Connected.' });
 const mockDeleteConnection = vi.fn().mockResolvedValue(undefined);
 const mockUpdateConnection = vi.fn().mockResolvedValue(undefined);
@@ -97,7 +99,7 @@ vi.mock('@/hooks/useIndexers', async (importOriginal) => {
             isLoadingIndexers: false,
             isLoadingFeeds: false,
             error: null,
-            createIndexer: vi.fn(),
+            createIndexer: mockCreateIndexer,
             isCreatingIndexer: false,
             createFeed: vi.fn(),
             updateFeed: vi.fn(),
@@ -113,12 +115,9 @@ vi.mock('@/hooks/useIndexers', async (importOriginal) => {
             updateConnection: mockUpdateConnection,
             deleteConnection: mockDeleteConnection,
             testConnection: mockTestConnection,
-            testSettings: mockTestSettings,
-            cancelTestSettings: vi.fn(),
             isUpdating: false,
             isDeleting: false,
             isTesting: false,
-            isTestingSettings: false,
         }),
     };
 });
@@ -131,7 +130,7 @@ vi.mock('@/hooks/useProviderSchema', async (importOriginal) => {
     };
 });
 
-const mockApiPost = vi.fn().mockResolvedValue({});
+const mockApiPost = vi.fn().mockResolvedValue({ success: true, message: 'Connected.' });
 vi.mock('@/lib/api', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/lib/api')>();
     return {
@@ -140,8 +139,30 @@ vi.mock('@/lib/api', async (importOriginal) => {
     };
 });
 
-function TestWrapper({ children, url = '/' }: { children: ReactNode; url?: string }) {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+function TestWrapper({
+    children,
+    url = '/',
+    catalogOnly = false,
+}: {
+    children: ReactNode;
+    url?: string;
+    catalogOnly?: boolean;
+}) {
+    const queryClient = createTestQueryClient(
+        catalogOnly
+            ? { indexers: [] }
+            : {
+                  indexers: ['newznab', 'torznab'],
+                  schemas: {
+                      indexers: {
+                          newznab: [
+                              { key: 'url', type: SchemaDataType.String, displayName: 'URL', required: true },
+                              { key: 'apiKey', type: SchemaDataType.String, displayName: 'API Key', secret: true },
+                          ],
+                      },
+                  },
+              },
+    );
     return (
         <QueryClientProvider client={queryClient}>
             <MemoryRouter initialEntries={[url]}>
@@ -263,7 +284,7 @@ describe('IndexersPage structure', () => {
             </TestWrapper>,
         );
 
-        expect(screen.getAllByTestId('indexers-page__tab-count')[0]).toHaveTextContent('2');
+        expect(screen.getAllByTestId('indexers-page__tab-count')[0]).toHaveTextContent('3');
     });
 
     it('the Available tab counts every definition in the catalog', () => {
@@ -289,7 +310,8 @@ describe('Configured tab (table, row per connection)', () => {
         expect(screen.getByText('Configured instance of an indexer.')).toBeInTheDocument();
     });
 
-    it('opens the available catalog from the configured quick action without mutation', async () => {
+    it('opens the direct add indexer form from the quick action without switching tabs', async () => {
+        // Arrange
         const user = userEvent.setup();
         render(
             <TestWrapper>
@@ -297,15 +319,140 @@ describe('Configured tab (table, row per connection)', () => {
             </TestWrapper>,
         );
 
+        // Act
         const addAction = document.querySelector('.quick-actions-button [data-action="add-indexer"]');
         expect(addAction).toHaveAccessibleName('Add Indexer');
-
         await user.click(addAction as HTMLElement);
 
+        // Assert
         await waitFor(() => {
-            expect(document.querySelector('[data-tab="available"]')).toHaveAttribute('data-state', 'active');
+            expect(document.querySelector('[data-component="indexer-form"]')).toBeInTheDocument();
         });
-        expect(mockApiPost).not.toHaveBeenCalled();
+        expect(document.querySelector('[data-tab="configured"]')).toHaveAttribute('data-state', 'active');
+        expect(mockCreateIndexer).not.toHaveBeenCalled();
+    });
+
+    it('offers the Available catalog when no direct providers are installed', async () => {
+        const user = userEvent.setup();
+        render(
+            <TestWrapper catalogOnly>
+                <IndexersPage />
+            </TestWrapper>,
+        );
+
+        await user.click(document.querySelector<HTMLElement>('.quick-actions-button [data-action="add-indexer"]')!);
+        await user.click(await screen.findByRole('button', { name: 'Browse available indexers' }));
+
+        expect(screen.getByRole('tab', { name: /Available/ })).toHaveAttribute('aria-selected', 'true');
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('tests and creates a direct indexer from the header Add Indexer button', async () => {
+        // Arrange
+        const user = userEvent.setup();
+        render(
+            <TestWrapper>
+                <IndexersPage />
+            </TestWrapper>,
+        );
+
+        // Act
+        const headerAddButton = document.querySelector('.indexers-page__header-actions [data-action="add-indexer"]');
+        await user.click(headerAddButton as HTMLElement);
+
+        const dialog = await screen.findByRole('dialog');
+        await user.click(within(dialog).getByRole('combobox', { name: 'Integration' }));
+        await user.click(screen.getByRole('option', { name: 'newznab' }));
+        await user.type(within(dialog).getByLabelText(/Name/), '  DrunkenSlug  ');
+        await user.type(await within(dialog).findByLabelText(/URL/), 'https://api.drunkenslug.com');
+        await user.type(within(dialog).getByLabelText('API Key'), 'slug-secret');
+
+        await user.click(within(dialog).getByRole('button', { name: 'Test' }));
+        await waitFor(() => {
+            expect(mockApiPost).toHaveBeenCalledWith(
+                '/indexers/test',
+                { providerType: 'newznab', settings: { url: 'https://api.drunkenslug.com', apiKey: 'slug-secret' } },
+                { signal: expect.any(AbortSignal) },
+            );
+        });
+        expect(mockCreateIndexer).not.toHaveBeenCalled();
+        await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Save' })).toBeEnabled());
+
+        await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+        // Assert
+        await waitFor(() => {
+            expect(mockCreateIndexer).toHaveBeenCalledWith({
+                name: 'DrunkenSlug',
+                providerType: 'newznab',
+                description: undefined,
+                settings: { url: 'https://api.drunkenslug.com', apiKey: 'slug-secret' },
+            });
+        });
+        await waitFor(() => {
+            expect(document.querySelector('[data-component="indexer-form"]')).not.toBeInTheDocument();
+        });
+    });
+
+    it('keeps the direct form and its settings available for retry when creation fails', async () => {
+        // Arrange
+        const user = userEvent.setup();
+        mockCreateIndexer.mockRejectedValueOnce(new Error('Indexer already exists'));
+        render(
+            <TestWrapper>
+                <IndexersPage />
+            </TestWrapper>,
+        );
+        await user.click(
+            document.querySelector('.indexers-page__header-actions [data-action="add-indexer"]') as HTMLElement,
+        );
+        const dialog = within(await screen.findByRole('dialog'));
+        await user.click(dialog.getByRole('combobox', { name: 'Integration' }));
+        await user.click(screen.getByRole('option', { name: 'newznab' }));
+        await user.type(dialog.getByLabelText(/Name/), 'Example');
+        await user.type(await dialog.findByLabelText(/URL/), 'https://indexer.test');
+        await user.type(dialog.getByLabelText('API Key'), 'secret');
+
+        // Act
+        await user.click(dialog.getByRole('button', { name: 'Save' }));
+
+        // Assert
+        expect(await screen.findByText('Indexer already exists')).toBeInTheDocument();
+        expect(dialog.getByLabelText(/Name/)).toHaveValue('Example');
+        expect(dialog.getByLabelText('API Key')).toHaveValue('secret');
+        expect(dialog.getByRole('button', { name: 'Save' })).toBeEnabled();
+    });
+
+    it('aborts a direct test when the form is discarded', async () => {
+        // Arrange
+        const user = userEvent.setup();
+        mockApiPost.mockImplementationOnce(
+            (_path, _body, { signal }: { signal: AbortSignal }) =>
+                new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
+        );
+        render(
+            <TestWrapper>
+                <IndexersPage />
+            </TestWrapper>,
+        );
+        await user.click(
+            document.querySelector('.indexers-page__header-actions [data-action="add-indexer"]') as HTMLElement,
+        );
+        const dialog = within(await screen.findByRole('dialog'));
+        await user.click(dialog.getByRole('combobox', { name: 'Integration' }));
+        await user.click(screen.getByRole('option', { name: 'torznab' }));
+        await user.click(dialog.getByRole('button', { name: 'Test' }));
+        await waitFor(() => expect(mockApiPost).toHaveBeenCalledOnce());
+        const signal = mockApiPost.mock.calls[0][2].signal as AbortSignal;
+
+        // Act
+        await user.click(dialog.getByRole('button', { name: 'Cancel' }));
+        await user.click(await screen.findByRole('button', { name: 'Discard Changes' }));
+
+        // Assert
+        await waitFor(() => expect(signal.aborted).toBe(true));
+        expect(mockCreateIndexer).not.toHaveBeenCalled();
+        expect(document.querySelector('[data-component="toast"]')).not.toBeInTheDocument();
     });
 
     it('renders one row per connection, not per indexer', () => {
@@ -709,10 +856,12 @@ describe('Configure dialog (test + close-on-add)', () => {
         await user.click(document.querySelector('[data-action="test-instance"]') as HTMLElement);
 
         await waitFor(() => {
-            expect(mockTestSettings).toHaveBeenCalled();
+            expect(mockApiPost).toHaveBeenCalledWith(
+                '/indexers/test',
+                { id: 'idx-3', providerType: 'torznab', settings: {} },
+                { signal: expect.any(AbortSignal) },
+            );
         });
-        const arg = mockTestSettings.mock.calls[0][0];
-        expect(arg).toEqual({ id: 'idx-3', providerType: 'torznab', settings: {} });
     });
 
     it('closes after a successful add', async () => {

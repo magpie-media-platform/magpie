@@ -1,9 +1,10 @@
 import { useState, useCallback, type ChangeEvent, type SubmitEvent, type ReactNode, type RefObject } from 'react';
-import { FloppyDiskIcon, XIcon } from '@phosphor-icons/react';
+import { FlaskIcon, FloppyDiskIcon, XIcon } from '@phosphor-icons/react';
 
 import { useIntegrationSettingsFormController } from '@/hooks/useIntegrationSettingsFormController';
 import { useIndexerProviderTypes } from '@/hooks/useProviderTypes';
 import { useIndexerSchema } from '@/hooks/useProviderSchema';
+import type { IntegrationSettingsTestRequest } from '@/hooks/useTestConnection';
 
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
@@ -32,6 +33,12 @@ interface IndexerFormProps {
 
     isSubmitting?: boolean;
 
+    onTest?: (request: IntegrationSettingsTestRequest) => void | Promise<void>;
+
+    isTesting?: boolean;
+
+    onBrowseCatalog?: () => void;
+
     returnFocusRef?: RefObject<HTMLElement | null>;
 }
 
@@ -48,19 +55,27 @@ export function IndexerForm({
     onOpenChange,
     onSubmit,
     isSubmitting = false,
+    onTest,
+    isTesting = false,
     returnFocusRef,
+    onBrowseCatalog,
 }: IndexerFormProps): ReactNode {
     const [errors, setErrors] = useState<Record<string, string>>({});
     const {
         types: providerTypes,
         labels: providerLabels,
         isLoading: isLoadingProviderTypes,
-    } = useIndexerProviderTypes();
+        isError: providerLoadFailed,
+    } = useIndexerProviderTypes(open);
 
     const submitIndexer = useCallback(
         (submittedValues: IndexerSettingsFormValues) => {
-            const { provider, ...indexer } = submittedValues;
-            return onSubmit({ ...indexer, providerType: provider });
+            return onSubmit({
+                name: submittedValues.name.trim(),
+                providerType: submittedValues.provider,
+                description: submittedValues.description?.trim() || undefined,
+                settings: submittedValues.settings,
+            });
         },
         [onSubmit],
     );
@@ -83,12 +98,14 @@ export function IndexerForm({
         handleProviderChange: changeProvider,
         handleSettingChange,
         handleSettingBlur,
+        handleTest,
         handleSubmit: submitIntegrationForm,
     } = useIntegrationSettingsFormController<IndexerSettingsFormValues>({
         open,
         onOpenChange,
         emptyValues,
         onSubmit: submitIndexer,
+        onTest,
         useSchema: useIndexerSchema,
         onReset: resetForm,
     });
@@ -135,18 +152,35 @@ export function IndexerForm({
         return Object.keys(newErrors).length === 0;
     }, [values]);
 
+    const busy = isSubmitting || isTesting;
+    const noProvidersAvailable = !isLoadingProviderTypes && providerTypes.length === 0;
+    const providerUnavailable = !!values.provider && !providerTypes.includes(values.provider);
+    const actionsDisabled = busy || liveValidationFailed || providerUnavailable || noProvidersAvailable;
+
+    let providerHelp = 'The indexer protocol, such as Newznab or Torznab.';
+    if (noProvidersAvailable) {
+        providerHelp = providerLoadFailed
+            ? 'Could not load indexer integrations. Reopen this form to try again.'
+            : onBrowseCatalog
+              ? 'No direct integrations are available. Choose an indexer from the catalog.'
+              : 'No indexer integrations are available. Install an extension that provides one.';
+    } else if (providerUnavailable) {
+        providerHelp = 'This integration is no longer available. Select another integration.';
+    }
+
     const handleSubmit = useCallback(
         (e: SubmitEvent) => {
+            if (actionsDisabled) {
+                e.preventDefault();
+                return;
+            }
             void submitIntegrationForm(e, validateRequiredFields);
         },
-        [submitIntegrationForm, validateRequiredFields],
+        [actionsDisabled, submitIntegrationForm, validateRequiredFields],
     );
 
-    const noProvidersAvailable = !isLoadingProviderTypes && providerTypes.length === 0;
-    const saveDisabled = isSubmitting || liveValidationFailed;
-
     return (
-        <Sheet open={open} onOpenChange={handleOpenChange}>
+        <Sheet open={open} onOpenChange={isSubmitting ? undefined : handleOpenChange}>
             <SheetContent
                 side="right"
                 className="indexer-form__sheet"
@@ -171,7 +205,7 @@ export function IndexerForm({
                                 placeholder="My Indexer"
                                 error={!!errors.name}
                                 errorMessage={errors.name || undefined}
-                                disabled={isSubmitting}
+                                disabled={busy}
                                 data-field="name"
                             />
                         </div>
@@ -183,7 +217,7 @@ export function IndexerForm({
                             <Select
                                 value={values.provider || undefined}
                                 onValueChange={handleProviderTypeChange}
-                                disabled={isSubmitting || noProvidersAvailable}
+                                disabled={busy || noProvidersAvailable}
                             >
                                 <SelectTrigger
                                     id="indexer-provider-type"
@@ -214,11 +248,12 @@ export function IndexerForm({
                                     {errors.providerType}
                                 </p>
                             )}
-                            <p className="indexer-form__help">
-                                {noProvidersAvailable
-                                    ? 'No indexer integrations are available. Install an extension that provides one.'
-                                    : 'The indexer protocol, such as Newznab or Torznab.'}
-                            </p>
+                            <p className="indexer-form__help">{providerHelp}</p>
+                            {noProvidersAvailable && onBrowseCatalog && (
+                                <Button type="button" variant="outline" onClick={onBrowseCatalog}>
+                                    Browse available indexers
+                                </Button>
+                            )}
                         </div>
 
                         <div className="indexer-form__field">
@@ -228,7 +263,7 @@ export function IndexerForm({
                                 value={values.description ?? ''}
                                 onChange={handleDescriptionChange}
                                 placeholder="Optional description"
-                                disabled={isSubmitting}
+                                disabled={busy}
                                 data-field="description"
                             />
                         </div>
@@ -241,7 +276,7 @@ export function IndexerForm({
                                     values={settings}
                                     onChange={handleSettingChange}
                                     issues={combinedIssues}
-                                    disabled={isSubmitting}
+                                    disabled={busy}
                                     idPrefix="indexer-setting"
                                     onFieldBlur={handleSettingBlur}
                                 />
@@ -260,10 +295,23 @@ export function IndexerForm({
                             <XIcon weight="bold" aria-hidden="true" />
                             Cancel
                         </Button>
+                        {onTest && values.provider && (
+                            <Button
+                                type="button"
+                                variant="outline"
+                                disabled={actionsDisabled}
+                                loading={isTesting}
+                                onClick={handleTest}
+                                data-action="test"
+                            >
+                                <FlaskIcon weight="bold" aria-hidden="true" />
+                                Test
+                            </Button>
+                        )}
                         <Button
                             type="submit"
                             variant="primary"
-                            disabled={saveDisabled}
+                            disabled={actionsDisabled}
                             loading={isSubmitting}
                             data-action="save"
                         >

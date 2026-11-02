@@ -208,6 +208,51 @@ public sealed class IndexerServiceTests
     }
 
     [Test]
+    public void CreateAsync_RejectsNullName_WhenNameIsExplicitlyNull()
+    {
+        // Arrange
+        var create = new IndexerCreate { ProviderType = "provider-a", Name = null! };
+
+        // Act
+        var exception = Assert.ThrowsAsync<ArgumentNullException>(() => _subject.CreateAsync(create, _userId));
+
+        // Assert
+        Assert.That(exception!.ParamName, Is.EqualTo("create.Name"));
+    }
+
+    [TestCase("", "Default")]
+    [TestCase("   ", "Default")]
+    [TestCase("NZBgeek", "NZBgeek")]
+    [TestCase("  NZBgeek  ", "NZBgeek")]
+    public async Task CreateAsync_CreatesEnabledConnectionWithSettings_WhenIndexerIsCreated(
+        string indexerName,
+        string expectedName)
+    {
+        // Arrange
+        var create = new IndexerCreate
+        {
+            ProviderType = "provider-a",
+            Name = indexerName,
+            Settings = new Dictionary<string, string> { ["apiKey"] = "test-key" }
+        };
+
+        // Act
+        var indexer = await _subject.CreateAsync(create, _userId).ConfigureAwait(false);
+
+        // Assert
+        _indexerRepository.Verify(
+            repository => repository.CreateConnectionAsync(
+                It.Is<IndexerConnection>(connection =>
+                    connection.IndexerId == indexer.Id &&
+                    connection.Name == expectedName &&
+                    connection.Enabled &&
+                    connection.Settings["apiKey"] == "test-key"),
+                _userId,
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Test]
     public async Task ListCapabilitiesAsync_DoesNotCreateIntegration_WhenIndexerHasNoConnection()
     {
         // Arrange

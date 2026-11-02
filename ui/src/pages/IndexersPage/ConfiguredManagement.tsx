@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { DatabaseIcon, FlaskIcon, MagnifyingGlassIcon, PlusIcon, TrashIcon } from '@phosphor-icons/react';
 import { type ColumnDef, type SortingState } from '@tanstack/react-table';
@@ -37,12 +37,10 @@ import {
     ConfigureInstanceDialog,
     type ConfigureConnectionTarget,
 } from '@/components/configuration/ConfigureInstanceDialog';
+import { useIndexerFormSubmit, useIndexerFormTest } from '@/components/configuration/useIndexerFormActions';
+import { IndexerForm } from '@/components/configuration/IndexerForm';
 
 import '@/styles/bulk-actions-toolbar.css';
-
-interface ConfiguredManagementProps {
-    onGoToCatalog: () => void;
-}
 
 const PAGE_SIZE = 25;
 
@@ -63,9 +61,9 @@ const enabledOptions: FacetOption[] = [
     { value: 'false', label: 'Disabled' },
 ];
 
-export function ConfiguredManagement({ onGoToCatalog }: ConfiguredManagementProps) {
+export function ConfiguredManagement({ onBrowseCatalog }: { onBrowseCatalog: () => void }) {
     const instanceName = useInstanceName();
-    const { indexers, isLoadingIndexers } = useIndexers();
+    const { indexers, isLoadingIndexers, createIndexer, isCreatingIndexer } = useIndexers();
     const { rows, isLoading: isLoadingConnections } = useAllIndexerConnections(indexers);
     const { updateConnection, deleteConnection, testConnection } = useIndexerConnectionMutations();
     const { toast } = useToast();
@@ -87,6 +85,11 @@ export function ConfiguredManagement({ onGoToCatalog }: ConfiguredManagementProp
     );
     const enabled = filters.enabled;
 
+    const [isAddOpen, setAddOpen] = useState(false);
+    const addReturnFocusRef = useRef<HTMLElement | null>(null);
+    const { test, isTesting } = useIndexerFormTest(isAddOpen);
+    const closeAdd = useCallback(() => setAddOpen(false), []);
+    const handleCreateIndexer = useIndexerFormSubmit(createIndexer, closeAdd);
     const [editTarget, setEditTarget] = useState<ConfigureConnectionTarget | null>(null);
     const [deleting, setDeleting] = useState<ConfiguredConnectionRow | null>(null);
     const [isDeleting, setIsDeleting] = useState(false);
@@ -95,6 +98,11 @@ export function ConfiguredManagement({ onGoToCatalog }: ConfiguredManagementProp
     const [isBulkTesting, setIsBulkTesting] = useState(false);
     const [testingId, setTestingId] = useState<string | null>(null);
     const [pageRowIds, setPageRowIds] = useState<string[]>([]);
+
+    const handleOpenAdd = useCallback(() => {
+        addReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setAddOpen(true);
+    }, []);
 
     const providerOptions = useMemo(() => [...new Set(rows.map((r) => r.indexer.providerType))].sort(), [rows]);
     const statusOptions = useMemo<FacetOption[]>(() => {
@@ -420,8 +428,8 @@ export function ConfiguredManagement({ onGoToCatalog }: ConfiguredManagementProp
     const getRowId = useCallback((row: ConfiguredConnectionRow) => row.connection.id, []);
 
     const addActions: QuickAction[] = useMemo(
-        () => [{ id: 'add-indexer', label: 'Add Indexer', icon: <PlusIcon weight="bold" />, onClick: onGoToCatalog }],
-        [onGoToCatalog],
+        () => [{ id: 'add-indexer', label: 'Add Indexer', icon: <PlusIcon weight="bold" />, onClick: handleOpenAdd }],
+        [handleOpenAdd],
     );
 
     const emptyState = (
@@ -429,7 +437,7 @@ export function ConfiguredManagement({ onGoToCatalog }: ConfiguredManagementProp
             icon={<DatabaseIcon weight="duotone" />}
             entity="indexers"
             hasActiveFilters={hasActiveFilters}
-            addDescription="Add an indexer from the Available catalog to start searching for content"
+            addDescription="Add an indexer or configure one from the Available catalog to start searching for content"
             onClearFilters={handleClearFilters}
             size="sm"
         />
@@ -441,7 +449,7 @@ export function ConfiguredManagement({ onGoToCatalog }: ConfiguredManagementProp
 
             <div className="indexers-page__header-actions">
                 {hasActiveFilters && <ClearFiltersButton onClick={handleClearFilters} />}
-                <Button variant="primary" size="sm" data-action="add-indexer" onClick={onGoToCatalog}>
+                <Button variant="primary" size="sm" data-action="add-indexer" onClick={handleOpenAdd}>
                     <PlusIcon weight="bold" aria-hidden="true" />
                     <span>Add Indexer</span>
                 </Button>
@@ -542,6 +550,17 @@ export function ConfiguredManagement({ onGoToCatalog }: ConfiguredManagementProp
             </div>
 
             <QuickActionsButton actions={addActions} title="Add Indexer" />
+
+            <IndexerForm
+                open={isAddOpen}
+                onOpenChange={setAddOpen}
+                onBrowseCatalog={indexers.length > 0 ? onBrowseCatalog : undefined}
+                onSubmit={handleCreateIndexer}
+                isSubmitting={isCreatingIndexer}
+                onTest={test}
+                isTesting={isTesting}
+                returnFocusRef={addReturnFocusRef}
+            />
 
             <ConfigureInstanceDialog
                 open={!!editTarget}
