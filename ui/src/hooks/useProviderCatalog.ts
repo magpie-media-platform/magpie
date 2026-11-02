@@ -17,8 +17,15 @@ export interface ProviderChoices {
     labels: Record<string, string>;
 }
 
+export function providersForKind(providers: ProviderDescriptor[], kind: string): ProviderDescriptor[] {
+    const matches = providers.filter((provider) => provider.kind === kind);
+    if (kind !== 'indexer') return matches;
+
+    return [...new Map(matches.map((provider) => [provider.providerType, provider])).values()];
+}
+
 export function selectProviderChoices(providers: ProviderDescriptor[], kind: string): ProviderChoices {
-    const ofKind = providers.filter((provider) => provider.kind === kind);
+    const ofKind = providersForKind(providers, kind);
     return {
         types: ofKind.map((provider) => provider.providerType),
         labels: Object.fromEntries(ofKind.map((provider) => [provider.providerType, provider.displayName])),

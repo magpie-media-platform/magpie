@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor, act } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 
 vi.mock('@/lib/api', () => ({
@@ -16,6 +16,7 @@ vi.mock('@/lib/api', () => ({
 import { apiGet, apiPatch, apiPost, apiDelete } from '@/lib/api';
 import {
     countConfiguredIndexerInstances,
+    useAllIndexerConnections,
     useIndexers,
     useIndexerConnectionMutations,
     type ApiIndexer,
@@ -223,6 +224,58 @@ describe('useIndexers', () => {
             expect(result.current.feeds).toHaveLength(0);
             expect(result.current.error).toBeNull();
         });
+    });
+
+    it('releases the create form if the browser is offline and the server cannot be reached', async () => {
+        mockApiGet.mockResolvedValue([]);
+        mockApiPost.mockRejectedValueOnce(new Error('Offline'));
+        const { result } = renderHook(() => useIndexers(), { wrapper: createWrapper() });
+        onlineManager.setOnline(false);
+        try {
+            await act(async () => {
+                await expect(result.current.createIndexer({ name: 'Test', providerType: 'newznab' })).rejects.toThrow(
+                    'Offline',
+                );
+            });
+            await waitFor(() => expect(result.current.isCreatingIndexer).toBe(false));
+        } finally {
+            onlineManager.setOnline(true);
+        }
+    });
+
+    it('shows the new connection after direct creation without a page reload', async () => {
+        // Arrange
+        const created = { ...mockApiIndexers[0], connectionCount: 1 };
+        const connection = { id: 'conn-1', indexerId: 'idx-1', name: 'NZBgeek' };
+        const indexers: ApiIndexer[] = [];
+        mockApiGet.mockImplementation(async (path) => {
+            if (path === '/indexers') {
+                return [...indexers];
+            }
+            return path === '/indexers/idx-1/connections' ? [connection] : [];
+        });
+        mockApiPost.mockImplementation(async () => {
+            indexers.push(created);
+            return created;
+        });
+        const { result } = renderHook(
+            () => {
+                const { indexers, isLoading, createIndexer } = useIndexers();
+                const { rows } = useAllIndexerConnections(indexers);
+                return { rows, isLoading, createIndexer };
+            },
+            { wrapper: createWrapper() },
+        );
+        await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+        // Act
+        await act(async () => {
+            await result.current.createIndexer({ name: 'NZBgeek', providerType: 'newznab' });
+        });
+
+        // Assert
+        expect(mockApiPost).toHaveBeenCalledWith('/indexers', { name: 'NZBgeek', providerType: 'newznab' });
+        await waitFor(() => expect(result.current.rows).toEqual([{ indexer: created, connection }]));
     });
 
     describe('feed operations', () => {

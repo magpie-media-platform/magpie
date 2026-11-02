@@ -10,6 +10,8 @@ vi.mock('@/lib/api', async () => {
     return { ...actual, apiGet: vi.fn().mockResolvedValue([]), apiPost: vi.fn() };
 });
 
+import { apiGet } from '@/lib/api';
+import { createTestQueryClient } from '@/test/providerTypesTestQueryClient';
 import { IndexerForm } from './IndexerForm';
 
 const schema: IntegrationSettingDefinition[] = [
@@ -41,6 +43,26 @@ describe('IndexerForm creation', () => {
         expect(screen.getByText('Integration is required')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Test' })).not.toBeInTheDocument();
         expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it('retries a failed integration request when the form reopens', async () => {
+        const client = createTestQueryClient();
+        vi.mocked(apiGet)
+            .mockRejectedValueOnce(new Error('Unavailable'))
+            .mockResolvedValueOnce([{ kind: 'indexer', providerType: 'sample', displayName: 'Sample', schema: [] }]);
+        const form = (open: boolean) => (
+            <ProviderTypesWrapper client={client}>
+                <IndexerForm open={open} onOpenChange={vi.fn()} onSubmit={vi.fn()} />
+            </ProviderTypesWrapper>
+        );
+        const { rerender } = render(form(true));
+        expect(await screen.findByText(/Could not load indexer integrations/)).toBeInTheDocument();
+
+        rerender(form(false));
+        rerender(form(true));
+
+        await waitFor(() => expect(screen.getByRole('combobox', { name: 'Integration' })).toBeEnabled());
+        expect(apiGet).toHaveBeenCalledTimes(2);
     });
 
     it('shows an empty state when no integrations are registered', () => {
@@ -89,6 +111,63 @@ describe('IndexerForm creation', () => {
                 settings: { url: 'https://indexer.test', apiKey: 'new-secret', paused: 'false' },
             }),
         );
+    });
+
+    it('uses the last indexer registration for both the label and the settings', async () => {
+        const client = createTestQueryClient();
+        const user = userEvent.setup();
+        const onSubmit = vi.fn();
+        vi.mocked(apiGet).mockResolvedValueOnce([
+            { kind: 'indexer', providerType: 'sample', displayName: 'Old', schema: [] },
+            { kind: 'indexer', providerType: 'sample', displayName: 'Replacement', schema },
+        ]);
+        render(
+            <ProviderTypesWrapper client={client}>
+                <IndexerForm open onOpenChange={vi.fn()} onSubmit={onSubmit} />
+            </ProviderTypesWrapper>,
+        );
+
+        await user.click(screen.getByRole('combobox', { name: 'Integration' }));
+        await user.click(await screen.findByRole('option', { name: 'Replacement' }));
+        await user.type(screen.getByLabelText(/Name/), 'My Indexer');
+        await user.type(await screen.findByLabelText(/URL/), 'https://indexer.test');
+        await user.click(screen.getByRole('button', { name: 'Save' }));
+
+        await waitFor(() =>
+            expect(onSubmit).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    providerType: 'sample',
+                    settings: expect.objectContaining({ url: 'https://indexer.test' }),
+                }),
+            ),
+        );
+    });
+
+    it('invokes onTest with selected integration settings when Test is clicked', async () => {
+        // Arrange
+        const user = userEvent.setup();
+        const onTest = vi.fn();
+        render(
+            <ProviderTypesWrapper seed={{ indexers: ['sample'], schemas: { indexers: { sample: schema } } }}>
+                <IndexerForm open onOpenChange={vi.fn()} onSubmit={vi.fn()} onTest={onTest} />
+            </ProviderTypesWrapper>,
+        );
+        expect(screen.queryByRole('button', { name: 'Test' })).not.toBeInTheDocument();
+
+        // Act
+        await user.click(screen.getByRole('combobox', { name: 'Integration' }));
+        await user.click(screen.getByRole('option', { name: 'sample' }));
+        expect(screen.getByRole('button', { name: 'Test' })).toBeDisabled();
+        await user.type(await screen.findByLabelText(/URL/), 'https://indexer.test');
+        await user.type(screen.getByLabelText('API Key'), 'new-secret');
+        await user.click(screen.getByRole('button', { name: 'Test' }));
+
+        // Assert
+        expect(onTest).toHaveBeenCalledWith({
+            providerType: 'sample',
+            id: undefined,
+            settings: { url: 'https://indexer.test', apiKey: 'new-secret', paused: 'false' },
+        });
     });
 
     it('closes a clean form and guards an edited form', async () => {
@@ -149,5 +228,31 @@ describe('IndexerForm creation', () => {
         expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
         expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-busy', 'true');
         expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    });
+
+    it('locks the tested settings but lets the user cancel a pending test', async () => {
+        // Arrange
+        const user = userEvent.setup();
+        const { rerender } = render(
+            <ProviderTypesWrapper seed={{ indexers: ['sample'] }}>
+                <IndexerForm open onOpenChange={vi.fn()} onSubmit={vi.fn()} onTest={vi.fn()} />
+            </ProviderTypesWrapper>,
+        );
+        await user.click(screen.getByRole('combobox', { name: 'Integration' }));
+        await user.click(screen.getByRole('option', { name: 'sample' }));
+
+        // Act
+        rerender(
+            <ProviderTypesWrapper seed={{ indexers: ['sample'] }}>
+                <IndexerForm open onOpenChange={vi.fn()} onSubmit={vi.fn()} onTest={vi.fn()} isTesting />
+            </ProviderTypesWrapper>,
+        );
+
+        // Assert
+        expect(screen.getByRole('button', { name: 'Test' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Test' })).toHaveAttribute('aria-busy', 'true');
+        expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+        expect(screen.getByRole('combobox', { name: 'Integration' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
     });
 });

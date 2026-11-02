@@ -1,4 +1,3 @@
-import { useCallback, useRef } from 'react';
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { apiGet, apiPost, apiPatch, apiDelete } from '@/lib/api';
@@ -143,14 +142,6 @@ interface IndexerConnectionUpdateRequest {
     settings?: DictionaryPatch<string, string>;
 }
 
-interface IndexerTestSettingsRequest {
-    providerType?: string;
-
-    id?: string;
-
-    settings?: Record<string, string>;
-}
-
 interface IndexerFeedCreateRequest {
     providerType: string;
 
@@ -242,13 +233,6 @@ async function deleteIndexerConnection(indexerId: string, connectionId: string):
 
 async function testIndexerConnection(indexerId: string, connectionId: string): Promise<ConnectionTestResult> {
     return apiPost<ConnectionTestResult>(`/indexers/${indexerId}/connections/${connectionId}/test`);
-}
-
-async function testIndexerSettings(
-    request: IndexerTestSettingsRequest,
-    signal?: AbortSignal,
-): Promise<ConnectionTestResult> {
-    return apiPost<ConnectionTestResult>('/indexers/test', request, { signal });
 }
 
 async function enableIndexerFeed(id: string): Promise<void> {
@@ -349,6 +333,7 @@ export function useIndexers() {
     });
 
     const createIndexerMutation = useMutation({
+        networkMode: 'always',
         mutationFn: createIndexer,
         onSuccess: () => {
             void queryClient.invalidateQueries({ queryKey: indexerQueryKeys.list() });
@@ -488,25 +473,6 @@ export function useIndexerConnectionMutations() {
         onSettled: invalidate,
     });
 
-    const testSettingsAbortRef = useRef<AbortController | null>(null);
-    const testSettingsMutation = useMutation({
-        mutationFn: (request: IndexerTestSettingsRequest) => {
-            testSettingsAbortRef.current?.abort();
-            const controller = new AbortController();
-            testSettingsAbortRef.current = controller;
-            return testIndexerSettings(request, controller.signal);
-        },
-    });
-
-    const testSettingsMutationRef = useRef(testSettingsMutation);
-    testSettingsMutationRef.current = testSettingsMutation;
-
-    const cancelTestSettings = useCallback(() => {
-        testSettingsAbortRef.current?.abort();
-        testSettingsAbortRef.current = null;
-        testSettingsMutationRef.current.reset();
-    }, []);
-
     return {
         createConnection: (indexerId: string, request: IndexerConnectionCreateRequest) =>
             createMutation.mutateAsync({ indexerId, request }),
@@ -516,12 +482,9 @@ export function useIndexerConnectionMutations() {
             deleteMutation.mutateAsync({ indexerId, connectionId }),
         testConnection: (indexerId: string, connectionId: string) =>
             testMutation.mutateAsync({ indexerId, connectionId }),
-        testSettings: (request: IndexerTestSettingsRequest) => testSettingsMutation.mutateAsync(request),
-        cancelTestSettings,
         isCreating: createMutation.isPending,
         isUpdating: updateMutation.isPending,
         isDeleting: deleteMutation.isPending,
         isTesting: testMutation.isPending,
-        isTestingSettings: testSettingsMutation.isPending,
     };
 }

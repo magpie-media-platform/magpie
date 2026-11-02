@@ -1502,25 +1502,17 @@ public sealed class AuditRecordRepositoryTests
     public async Task DeleteWhereAsync_DeletesAgedRecords_WhenRecordsHaveDifferentAges()
     {
         // Arrange
-        var now = DateTime.UtcNow;
-        var agedTime = new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(-91));
-        var agedRepository = new AuditRecordRepository(
-            _context,
-            Mock.Of<IEventBus>(),
-            NullLoggerFactory.Instance.CreateLogger<AuditRecordRepository>(),
-            _transactionManager,
-            Mock.Of<IJobExecutionScopeFactory>(),
-            agedTime);
-        var aged = await agedRepository.CreateAsync(
+        var aged = await _subject.CreateAsync(
             new AuditRecord { Category = "test", Operation = "noop" },
             default).ConfigureAwait(false);
+        _time.Advance(TimeSpan.FromDays(91));
         var fresh = await _subject.CreateAsync(new AuditRecord { Category = "test", Operation = "noop" })
             .ConfigureAwait(false);
 
         // Act
         var deleted = await _subject.DeleteWhereAsync(new AuditRecordQuery
         {
-            TimestampBefore = now.AddDays(-90)
+            TimestampBefore = _time.GetUtcNow().UtcDateTime.AddDays(-90)
         }).ConfigureAwait(false);
 
         // Assert

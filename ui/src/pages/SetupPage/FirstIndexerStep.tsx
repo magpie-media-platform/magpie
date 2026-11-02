@@ -1,12 +1,11 @@
-import { useCallback, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import { ArrowRightIcon, DatabaseIcon, SkipForwardIcon } from '@phosphor-icons/react';
 
 import { Button } from '@/components/ui/Button';
-import { useToast } from '@/components/ui/Toast';
 import { countConfiguredIndexerInstances, useIndexers } from '@/hooks/useIndexers';
 import { useIndexerProviderTypes } from '@/hooks/useProviderTypes';
-import { useInstanceName } from '@/hooks/useInstanceName';
-import { IndexerForm, type IndexerFormValues } from '@/components/configuration/IndexerForm';
+import { useIndexerFormSubmit } from '@/components/configuration/useIndexerFormActions';
+import { IndexerForm } from '@/components/configuration/IndexerForm';
 import { AvailableCatalog } from '@/components/configuration/AvailableCatalog';
 
 import { AddAnotherActions } from './AddAnotherActions';
@@ -17,39 +16,12 @@ interface FirstIndexerStepProps {
 }
 
 export function FirstIndexerStep({ onAdvance }: FirstIndexerStepProps): ReactNode {
-    const instanceName = useInstanceName();
-    const { toast } = useToast();
     const { createIndexer, isCreatingIndexer, indexers, isLoadingIndexers } = useIndexers();
     const { types: providerTypes, isLoading: isLoadingProviderTypes } = useIndexerProviderTypes();
     const { formOpen, setFormOpen, added, markAdded, addAnother, continueToNext } = useAddAnotherStep(onAdvance);
     const configuredIndexerCount = countConfiguredIndexerInstances(indexers);
 
-    const handleSubmit = useCallback(
-        async (values: IndexerFormValues) => {
-            try {
-                await createIndexer({
-                    name: values.name,
-                    providerType: values.providerType,
-                    description: values.description,
-                    settings: values.settings,
-                });
-                toast({
-                    title: 'Indexer created',
-                    description: `${instanceName} created ${values.name}.`,
-                    variant: 'success',
-                });
-                markAdded();
-            } catch (error) {
-                toast({
-                    title: 'Failed to create indexer',
-                    description: error instanceof Error ? error.message : 'Try again from the Indexers admin page.',
-                    variant: 'error',
-                });
-                throw error;
-            }
-        },
-        [createIndexer, markAdded, toast, instanceName],
-    );
+    const handleSubmit = useIndexerFormSubmit(createIndexer, markAdded);
 
     const hasDirectProviders = providerTypes.length > 0;
     const hasCatalog = indexers.length > 0;

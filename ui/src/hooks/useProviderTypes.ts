@@ -9,9 +9,9 @@ interface ProviderTypesResult {
     isError: boolean;
 }
 
-function useIntegrationProviderTypes(kind: string): ProviderTypesResult {
+function useIntegrationProviderTypes(kind: string, enabled = true): ProviderTypesResult {
     const select = useCallback((providers: ProviderDescriptor[]) => selectProviderChoices(providers, kind), [kind]);
-    const query = useProviderCatalog(select);
+    const query = useProviderCatalog(select, enabled);
     return {
         types: query.data?.types ?? [],
         labels: query.data?.labels ?? {},
@@ -28,8 +28,8 @@ export function useMediaServerProviderTypes(): ProviderTypesResult {
     return useIntegrationProviderTypes('mediaServer');
 }
 
-export function useIndexerProviderTypes(): ProviderTypesResult {
-    return useIntegrationProviderTypes('indexer');
+export function useIndexerProviderTypes(enabled = true): ProviderTypesResult {
+    return useIntegrationProviderTypes('indexer', enabled);
 }
 
 export function useIndexerFeedProviderTypes(): ProviderTypesResult {

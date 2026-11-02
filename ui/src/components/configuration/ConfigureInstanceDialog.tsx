@@ -15,7 +15,7 @@ import {
 } from '@/hooks/useProviderSchema';
 import { useToast } from '@/components/ui/Toast';
 import { foldDefaultsIntoBaseline } from '@/hooks/useFormDirty';
-import { isAbortError } from '@/lib/api';
+import { useIndexerFormTest } from './useIndexerFormActions';
 import { getErrorMessage } from '@/lib/errors';
 import { buildSettingsPatch } from '@/lib/integrationSettings';
 import { useIndexerConnectionMutations, type ApiIndexerConnection } from '@/hooks/useIndexers';
@@ -50,14 +50,13 @@ export function ConfigureInstanceDialog({
     onSaved,
 }: ConfigureInstanceDialogProps): ReactNode {
     const { toast } = useToast();
-    const { createConnection, updateConnection, testSettings, cancelTestSettings, isTestingSettings } =
-        useIndexerConnectionMutations();
-    const testClosedRef = useRef(false);
-
+    const { createConnection, updateConnection } = useIndexerConnectionMutations();
     const isEditing = !!editTarget;
     const indexerId = editTarget?.indexerId ?? indexer?.id ?? null;
     const providerType = editTarget?.providerType ?? indexer?.providerType;
     const definitionName = editTarget?.connection.name ?? indexer?.name ?? '';
+
+    const { test, isTesting } = useIndexerFormTest(open, definitionName || 'Indexer');
 
     const [name, setName] = useState('');
     const [settings, setSettings] = useState<Record<string, string>>({});
@@ -106,51 +105,19 @@ export function ConfigureInstanceDialog({
         });
     }, [open, editTarget, schema]);
 
-    useEffect(() => {
-        if (open) {
-            return;
-        }
-        testClosedRef.current = true;
-        cancelTestSettings();
-    }, [open, cancelTestSettings]);
-
-    useEffect(() => () => cancelTestSettings(), [cancelTestSettings]);
-
     const handleChange = useCallback((key: string, value: string) => {
         setSettings((prev) => ({ ...prev, [key]: value }));
     }, []);
 
-    const handleTest = useCallback(async () => {
-        if (!indexerId && !providerType) {
-            return;
-        }
-        const submittedSettings = omitUnchangedSecretSettings(settings, schema);
-        testClosedRef.current = false;
-        try {
-            const result = await testSettings({
+    const handleTest = useCallback(() => {
+        if (indexerId || providerType) {
+            test({
                 id: indexerId ?? undefined,
                 providerType,
-                settings: submittedSettings,
-            });
-            if (testClosedRef.current) {
-                return;
-            }
-            toast({
-                title: definitionName || 'Indexer',
-                description: result.message,
-                variant: result.success ? 'success' : 'error',
-            });
-        } catch (err) {
-            if (testClosedRef.current || isAbortError(err)) {
-                return;
-            }
-            toast({
-                title: definitionName || 'Indexer',
-                description: getErrorMessage(err, 'Failed to test connection'),
-                variant: 'error',
+                settings: omitUnchangedSecretSettings(settings, schema),
             });
         }
-    }, [indexerId, providerType, settings, schema, testSettings, toast, definitionName]);
+    }, [indexerId, providerType, settings, schema, test]);
 
     const handleSubmit = useCallback(
         async (e: React.SubmitEvent) => {
@@ -213,7 +180,7 @@ export function ConfigureInstanceDialog({
         ],
     );
 
-    const busy = submitting || isTestingSettings;
+    const busy = submitting || isTesting;
     const action = isEditing ? 'Save' : 'Add';
     const outcome = isEditing ? 'update it for searching' : 'enable it for searching';
 
@@ -297,7 +264,7 @@ export function ConfigureInstanceDialog({
                         <Button
                             type="button"
                             variant="outline"
-                            loading={isTestingSettings}
+                            loading={isTesting}
                             disabled={busy}
                             onClick={handleTest}
                             data-action="test-instance"

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor, act } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 
 vi.mock('@/lib/api', () => ({
@@ -9,6 +9,7 @@ vi.mock('@/lib/api', () => ({
 
 import { apiPost } from '@/lib/api';
 import {
+    useTestIndexerSettings,
     useTestDownloadClient,
     useTestDownloadClientSettings,
     useTestMediaServer,
@@ -149,6 +150,22 @@ describe('useTestConnection', () => {
     });
 
     describe('cancel (settings probe)', () => {
+        it('keeps a direct indexer test cancellable when the browser reports offline', async () => {
+            const { result } = renderHook(() => useTestIndexerSettings(), { wrapper: createWrapper() });
+            mockApiPost.mockReturnValueOnce(new Promise<ConnectionTestResult>(() => {}));
+            onlineManager.setOnline(false);
+            try {
+                act(() => result.current.mutate({ providerType: 'newznab' }));
+                await waitFor(() => expect(mockApiPost).toHaveBeenCalledOnce());
+                const { signal } = mockApiPost.mock.calls[0][2] as { signal: AbortSignal };
+                act(() => result.current.cancel());
+                expect(signal.aborted).toBe(true);
+            } finally {
+                onlineManager.setOnline(true);
+            }
+            expect(mockApiPost).toHaveBeenCalledOnce();
+        });
+
         it('aborts the in-flight request and resets isPending when cancelled', async () => {
             mockApiPost.mockReturnValue(new Promise<ConnectionTestResult>(() => {}));
 

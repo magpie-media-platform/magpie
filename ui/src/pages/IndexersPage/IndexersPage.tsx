@@ -6,7 +6,7 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { PullToRefresh } from '@/components/ui/PullToRefresh';
 
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
-import { useIndexers } from '@/hooks/useIndexers';
+import { countConfiguredIndexerInstances, useIndexers } from '@/hooks/useIndexers';
 import { useUrlTabState } from '@/hooks/useUrlTabState';
 
 import { ConfiguredManagement } from './ConfiguredManagement';
@@ -25,7 +25,7 @@ export function IndexersPage() {
 
     const { indexers, feeds, refetch } = useIndexers();
 
-    const configuredCount = indexers.filter((i) => (i.connectionCount ?? 0) > 0).length;
+    const configuredCount = countConfiguredIndexerInstances(indexers);
     const availableCount = indexers.length;
     const totalFeeds = feeds.length;
 
@@ -69,7 +69,7 @@ export function IndexersPage() {
                     </TabsList>
 
                     <TabsContent value="configured" className="indexers-page__tab-content">
-                        <ConfiguredManagement onGoToCatalog={() => setActiveTab('available')} />
+                        <ConfiguredManagement onBrowseCatalog={() => setActiveTab('available')} />
                     </TabsContent>
 
                     <TabsContent value="available" className="indexers-page__tab-content">

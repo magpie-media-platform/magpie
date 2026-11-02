@@ -36,9 +36,10 @@ interface UseTestSettingsResult {
     cancel: () => void;
 }
 
-function useTestSettings(path: string): UseTestSettingsResult {
+function useTestSettings(path: string) {
     const abortRef = useRef<AbortController | null>(null);
     const mutation = useMutation({
+        networkMode: 'always',
         mutationFn: (request: IntegrationSettingsTestRequest) => {
             abortRef.current?.abort();
             const controller = new AbortController();
@@ -57,6 +58,7 @@ function useTestSettings(path: string): UseTestSettingsResult {
     }, []);
 
     return {
+        mutate: mutation.mutate,
         test: mutation.mutateAsync,
         isPending: mutation.isPending,
         error: queryErrorOrNull(mutation),
@@ -90,6 +92,10 @@ export function useTestDownloadClient(): UseTestConnectionResult {
 
 export function useTestMediaServer(): UseTestConnectionResult {
     return useTestConnection('media-servers', (id: string) => `/media-servers/${id}/test`);
+}
+
+export function useTestIndexerSettings() {
+    return useTestSettings('/indexers/test');
 }
 
 export function useTestMediaServerSettings(): UseTestSettingsResult {

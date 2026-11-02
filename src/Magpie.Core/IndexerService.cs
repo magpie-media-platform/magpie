@@ -184,11 +184,14 @@ internal sealed class IndexerService(
         Guid? actingUserId,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(create.Name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(create.ProviderType);
+
         var indexer = new Indexer
         {
             Id = Guid.NewGuid(),
             ProviderType = create.ProviderType,
-            Name = create.Name,
+            Name = create.Name.Trim(),
             Description = create.Description,
             Availability = create.Availability,
             Categories = create.Categories ?? [],
@@ -200,18 +203,7 @@ internal sealed class IndexerService(
             {
                 var persisted = await indexerRepository.CreateAsync(indexer, actingUserId, ct).ConfigureAwait(false);
 
-                var defaultConnection = new IndexerConnection
-                {
-                    Id = Guid.NewGuid(),
-                    IndexerId = persisted.Id,
-                    Name = DefaultConnectionName,
-                    Enabled = true,
-                    Status = IntegrationHealthStatus.Unknown,
-                    Settings = create.Settings is null
-                        ? []
-                        : new Dictionary<string, string>(create.Settings),
-                };
-
+                var defaultConnection = CreateConnection(persisted.Id, persisted.Name, create.Settings, enabled: true);
                 var persistedConnection = await indexerRepository
                     .CreateConnectionAsync(defaultConnection, actingUserId, ct)
                     .ConfigureAwait(false);
@@ -551,21 +543,26 @@ internal sealed class IndexerService(
     {
         var indexer = await indexerRepository.GetByIdAsync(indexerId, cancellationToken).ConfigureAwait(false);
 
-        var connection = new IndexerConnection
-        {
-            Id = Guid.NewGuid(),
-            IndexerId = indexerId,
-            Name = string.IsNullOrWhiteSpace(create.Name) ? indexer?.Name ?? DefaultConnectionName : create.Name,
-            Enabled = create.Enabled,
-            Status = IntegrationHealthStatus.Unknown,
-            Settings = create.Settings is null
-                ? []
-                : new Dictionary<string, string>(create.Settings),
-        };
+        var name = string.IsNullOrWhiteSpace(create.Name) ? indexer?.Name : create.Name;
+        var connection = CreateConnection(indexerId, name, create.Settings, create.Enabled);
 
         return await indexerRepository.CreateConnectionAsync(connection, actingUserId, cancellationToken)
             .ConfigureAwait(false);
     }
+
+    private static IndexerConnection CreateConnection(
+        Guid indexerId,
+        string? name,
+        IReadOnlyDictionary<string, string>? settings,
+        bool enabled) => new()
+        {
+            Id = Guid.NewGuid(),
+            IndexerId = indexerId,
+            Name = string.IsNullOrWhiteSpace(name) ? DefaultConnectionName : name,
+            Enabled = enabled,
+            Status = IntegrationHealthStatus.Unknown,
+            Settings = settings is null ? [] : new Dictionary<string, string>(settings),
+        };
 
     public async Task<bool> PatchConnectionAsync(
         Guid indexerId,

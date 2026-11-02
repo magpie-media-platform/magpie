@@ -1,4 +1,4 @@
-import { useProviderCatalog } from '@/hooks/useProviderCatalog';
+import { providersForKind, useProviderCatalog } from '@/hooks/useProviderCatalog';
 import { EXTENSION_CATALOG_EVENTS } from '@/lib/extensionCatalogEvents';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 
@@ -97,8 +97,7 @@ export function useProviderSchemaQuery(
 ): UseQueryResult<IntegrationSettingDefinition[]> {
     return useProviderCatalog(
         (providers) =>
-            providers.find((provider) => provider.kind === kind && provider.providerType === providerType)?.schema ??
-            [],
+            providersForKind(providers, kind).find((provider) => provider.providerType === providerType)?.schema ?? [],
         !!providerType,
     );
 }
