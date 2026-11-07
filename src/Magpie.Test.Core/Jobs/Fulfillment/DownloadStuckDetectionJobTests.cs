@@ -93,6 +93,7 @@ public sealed class DownloadStuckDetectionJobTests
     public async Task ExecuteAsync_RequestsCandidates_WhenNoThresholdIsConfigured()
     {
         // Arrange
+        var parameters = DownloadStuckDetectionJob.Spec.Parameters;
 
         // Act
         await _subject.ExecuteAsync(_jobContext).ConfigureAwait(false);
@@ -100,9 +101,13 @@ public sealed class DownloadStuckDetectionJobTests
         // Assert
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(parameters.Single(p => p.Name == "fetchingMinutes").DefaultValue, Is.EqualTo("360"));
+            Assert.That(parameters.Single(p => p.Name == "stalledMinutes").DefaultValue, Is.EqualTo("360"));
             _downloadRepository.Verify(
                 r => r.ListStuckCandidatesAsync(
-                    _now - TimeSpan.FromMinutes(20), _now - TimeSpan.FromMinutes(360), It.IsAny<CancellationToken>()),
+                    _now - TimeSpan.FromMinutes(360),
+                    _now - TimeSpan.FromMinutes(360),
+                    It.IsAny<CancellationToken>()),
                 Times.Once);
             _progress.Verify(
                 value => value.Report(0, "The detection will get the limits for stuck downloads."),
@@ -166,7 +171,12 @@ public sealed class DownloadStuckDetectionJobTests
     }
 
     [TestCase("fetchingMinutes", "5", 5, 360)]
-    [TestCase("stalledMinutes", "30", 20, 30)]
+    [TestCase("stalledMinutes", "30", 360, 30)]
+    [TestCase("fetchingMinutes", "20", 20, 360)]
+    [TestCase("fetchingMinutes", "0", 360, 360)]
+    [TestCase("stalledMinutes", "-1", 360, 360)]
+    [TestCase("fetchingMinutes", "invalid", 360, 360)]
+    [TestCase("stalledMinutes", "2147483647", 360, 360)]
     public async Task ExecuteAsync_UsesThreshold_WhenParameterIsSpecified(
         string key,
         string value,
@@ -225,7 +235,12 @@ public sealed class DownloadStuckDetectionJobTests
         {
             _downloadService.Verify(
                 s => s.MarkStuckAsync(
-                    candidate, TimeSpan.FromMinutes(20), _now, userId, correlationId, It.IsAny<CancellationToken>()),
+                    candidate,
+                    TimeSpan.FromMinutes(360),
+                    _now,
+                    userId,
+                    correlationId,
+                    It.IsAny<CancellationToken>()),
                 Times.Once);
             _downloadService.Verify(
                 s => s.TryApplyVerifiedClientStateAsync(
@@ -239,8 +254,11 @@ public sealed class DownloadStuckDetectionJobTests
         }
     }
 
-    [Test]
-    public async Task ExecuteAsync_MarksStuckWithStalledThreshold_WhenCandidateIsStalled()
+    [TestCase(DownloadStatus.Downloading, 20)]
+    [TestCase(DownloadStatus.Stalled, 90)]
+    public async Task ExecuteAsync_UsesStatusThreshold_WhenBothLimitsAreConfigured(
+        DownloadStatus status,
+        int expectedMinutes)
     {
         // Arrange
         var candidate = new StuckDownloadCandidate
@@ -248,7 +266,7 @@ public sealed class DownloadStuckDetectionJobTests
             DownloadId = Guid.NewGuid(),
             ExternalId = string.Empty,
             Title = $"download-{Guid.NewGuid():N}",
-            Status = DownloadStatus.Stalled,
+            Status = status,
             InactivityAnchor = new DateTime(2026, 5, 20, 11, 0, 0, DateTimeKind.Utc),
             ProviderType = "stub",
             ClientName = $"client-{Guid.NewGuid():N}",
@@ -259,13 +277,23 @@ public sealed class DownloadStuckDetectionJobTests
                 It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([candidate]);
 
+        var context = _jobContext with
+        {
+            Parameters = new Dictionary<string, string> { ["fetchingMinutes"] = "20", ["stalledMinutes"] = "90" }
+        };
+
         // Act
-        await _subject.ExecuteAsync(_jobContext).ConfigureAwait(false);
+        await _subject.ExecuteAsync(context).ConfigureAwait(false);
 
         // Assert
         _downloadService.Verify(
             s => s.MarkStuckAsync(
-                candidate, TimeSpan.FromMinutes(360), _now, null, null, It.IsAny<CancellationToken>()),
+                candidate,
+                TimeSpan.FromMinutes(expectedMinutes),
+                _now,
+                null,
+                null,
+                It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -295,7 +323,12 @@ public sealed class DownloadStuckDetectionJobTests
         // Assert
         _downloadService.Verify(
             s => s.MarkStuckAsync(
-                candidate, TimeSpan.FromMinutes(20), _now, null, null, It.IsAny<CancellationToken>()),
+                candidate,
+                TimeSpan.FromMinutes(360),
+                _now,
+                null,
+                null,
+                It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -415,7 +448,12 @@ public sealed class DownloadStuckDetectionJobTests
         // Assert
         _downloadService.Verify(
             s => s.MarkStuckAsync(
-                candidate, TimeSpan.FromMinutes(20), _now, null, null, It.IsAny<CancellationToken>()),
+                candidate,
+                TimeSpan.FromMinutes(360),
+                _now,
+                null,
+                null,
+                It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -620,7 +658,12 @@ public sealed class DownloadStuckDetectionJobTests
         // Assert
         _downloadService.Verify(
             s => s.MarkStuckAsync(
-                candidate, TimeSpan.FromMinutes(20), _now, null, null, It.IsAny<CancellationToken>()),
+                candidate,
+                TimeSpan.FromMinutes(360),
+                _now,
+                null,
+                null,
+                It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -670,7 +713,12 @@ public sealed class DownloadStuckDetectionJobTests
         // Assert
         _downloadService.Verify(
             s => s.MarkStuckAsync(
-                second, TimeSpan.FromMinutes(20), _now, null, null, It.IsAny<CancellationToken>()),
+                second,
+                TimeSpan.FromMinutes(360),
+                _now,
+                null,
+                null,
+                It.IsAny<CancellationToken>()),
             Times.Once);
     }
 }

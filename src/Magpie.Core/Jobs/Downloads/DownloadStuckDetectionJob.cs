@@ -34,7 +34,7 @@ internal sealed class DownloadStuckDetectionJob(
         VerificationFailed
     }
 
-    private readonly record struct StuckDownloadThresholds(TimeSpan Fetching, TimeSpan Stalled);
+    private const int DefaultThresholdMinutes = 360;
 
     public static readonly JobSpec Spec = new()
     {
@@ -54,25 +54,31 @@ internal sealed class DownloadStuckDetectionJob(
                 "Minutes before a fetching download is considered stuck.",
                 DataType.Number,
                 false,
-                "20") { ValidateScheduleValue = ValidateMinutes },
+                DefaultThresholdMinutes.ToString(CultureInfo.InvariantCulture))
+            {
+                ValidateScheduleValue = ValidateMinutes
+            },
             new(
                 MagpieJobs.Parameters.StalledMinutes,
                 "Minutes before a stalled download is considered stuck.",
                 DataType.Number,
                 false,
-                "360") { ValidateScheduleValue = ValidateMinutes }
+                DefaultThresholdMinutes.ToString(CultureInfo.InvariantCulture))
+            {
+                ValidateScheduleValue = ValidateMinutes
+            }
         ],
     };
 
-    private const int DefaultFetchingMinutes = 20;
-    private const int DefaultStalledMinutes = 360;
+    private static bool ExceedsDateRange(int minutes, DateTime utcNow) =>
+        minutes > utcNow.Ticks / TimeSpan.TicksPerMinute;
 
     private static string? ValidateMinutes(
         string? value,
         IReadOnlyDictionary<string, string> parameters,
         DateTime utcNow) =>
         int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var minutes) &&
-        minutes > utcNow.Ticks / TimeSpan.TicksPerMinute
+        ExceedsDateRange(minutes, utcNow)
             ? "exceeds the supported date range." : null;
 
     public async Task ExecuteAsync(JobContext jobContext, CancellationToken cancellationToken = default)
@@ -82,11 +88,12 @@ internal sealed class DownloadStuckDetectionJob(
 
         progressReporter.Report(0, "The detection will get the limits for stuck downloads.");
 
-        var thresholds = ResolveThresholds(jobContext.Parameters);
         var now = timeProvider.GetUtcNow().UtcDateTime;
 
-        var fetchingCutoff = now - thresholds.Fetching;
-        var stalledCutoff = now - thresholds.Stalled;
+        var fetchingThreshold = ReadThreshold(jobContext.Parameters, MagpieJobs.Parameters.FetchingMinutes, now);
+        var stalledThreshold = ReadThreshold(jobContext.Parameters, MagpieJobs.Parameters.StalledMinutes, now);
+        var fetchingCutoff = now - fetchingThreshold;
+        var stalledCutoff = now - stalledThreshold;
 
         progressReporter.Report(null, "The detection will load the stuck downloads.");
 
@@ -100,8 +107,8 @@ internal sealed class DownloadStuckDetectionJob(
             logger.LogInformation(
                 "Stuck detection found no stuck downloads (fetching threshold {FetchingThreshold}, " +
                 "stalled threshold {StalledThreshold})",
-                thresholds.Fetching,
-                thresholds.Stalled);
+                fetchingThreshold,
+                stalledThreshold);
             return;
         }
 
@@ -117,7 +124,7 @@ internal sealed class DownloadStuckDetectionJob(
                 $"The detection will change the status of {candidates.Count} stuck downloads.");
 
             var stalled = candidate.Status == DownloadStatus.Stalled;
-            var appliedThreshold = stalled ? thresholds.Stalled : thresholds.Fetching;
+            var appliedThreshold = stalled ? stalledThreshold : fetchingThreshold;
             var thresholdKindTag = new KeyValuePair<string, object?>(
                 "threshold_kind",
                 stalled ? "stalled" : "fetching");
@@ -174,42 +181,31 @@ internal sealed class DownloadStuckDetectionJob(
             refreshed,
             transitioned,
             candidates.Count,
-            thresholds.Fetching,
-            thresholds.Stalled);
+            fetchingThreshold,
+            stalledThreshold);
     }
 
-    private StuckDownloadThresholds ResolveThresholds(IReadOnlyDictionary<string, string> parameters)
+    private TimeSpan ReadThreshold(
+        IReadOnlyDictionary<string, string> parameters,
+        string name,
+        DateTime now)
     {
-        var fetching = parameters.TryGetValue(MagpieJobs.Parameters.FetchingMinutes, out var rawFetching)
-            ? TimeSpan.FromMinutes(ReadPositiveMinutesParameter(
-                MagpieJobs.Parameters.FetchingMinutes,
-                rawFetching,
-                DefaultFetchingMinutes))
-            : TimeSpan.FromMinutes(DefaultFetchingMinutes);
-        var stalled = parameters.TryGetValue(MagpieJobs.Parameters.StalledMinutes, out var rawStalled)
-            ? TimeSpan.FromMinutes(ReadPositiveMinutesParameter(
-                MagpieJobs.Parameters.StalledMinutes,
-                rawStalled,
-                DefaultStalledMinutes))
-            : TimeSpan.FromMinutes(DefaultStalledMinutes);
-
-        return new StuckDownloadThresholds(fetching, stalled);
-    }
-
-    private int ReadPositiveMinutesParameter(string parameterName, string raw, int defaultMinutes)
-    {
-        if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var configured) && configured > 0)
+        if (parameters.TryGetValue(name, out var raw))
         {
-            return configured;
+            if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var minutes) &&
+                minutes > 0 && !ExceedsDateRange(minutes, now))
+            {
+                return TimeSpan.FromMinutes(minutes);
+            }
+
+            logger.LogWarning(
+                "Invalid {Parameter} value {Raw}. The job will use {Default} minutes.",
+                name,
+                raw,
+                DefaultThresholdMinutes);
         }
 
-        logger.LogWarning(
-            "Parameter {Parameter} value {Raw} is not a positive integer, so the job will use the default {Default}",
-            parameterName,
-            raw,
-            defaultMinutes);
-
-        return defaultMinutes;
+        return TimeSpan.FromMinutes(DefaultThresholdMinutes);
     }
 
     private async Task<CurrentClientStatusResult> TryApplyCurrentClientStatusAsync(
