@@ -6,7 +6,7 @@ Magpie is developed in two ways. You can change the application itself, meaning 
 
 ## The application
 
-[Local development](local-setup.md) covers running the host and UI from source. [Application boundaries](architecture.md) describes how the parts fit together. [Building and verifying a release](releases.md) covers the artifacts a release produces. Contributions must follow the [AI Usage Policy](../../AI_POLICY.md).
+[Local development](local-setup.md) covers running the host and UI from source. [Application boundaries](architecture.md) describes how the parts fit together. [Building and verifying a release](releases.md) covers the artifacts a release produces.
 
 ## Extensions
 
