@@ -74,7 +74,7 @@ export function ContentGalleryTile({
     const preview = localPreview.data ?? externalPreview.data;
     const isInteractive = Boolean(selectionMode || onOpen || to);
     const requestPreview = () => {
-        if (selectionMode || !extensions.length || item.previews?.length || (!declaresPreviews && item.level)) return;
+        if (!extensions.length || item.previews?.length || (!declaresPreviews && item.level)) return;
         setLoadPreview(true);
         if (!localContentId && previewTarget && (externalPreview.isIdle || externalPreview.isError)) {
             externalPreview.mutate(previewTarget);

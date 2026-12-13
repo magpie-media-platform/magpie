@@ -466,7 +466,7 @@ describe('ContentGalleryTile', () => {
             vi.useRealTimers();
         }
     });
-    it('Poster_LoadsExternalPreviewOnHover_WhenAnExtensionIsInstalled', async () => {
+    it.each([false, true])('loads the preview on hover with selection mode set to %s', async (selectionMode) => {
         // Arrange
         mockUseLibraryTypes.mockReturnValue({ contentTypes: [PLAYABLE_TYPE] });
         mockUseSlotExtensions.mockReturnValue({ extensions: [REPLACING_EXTENSION], isReady: true, isLoading: false });
@@ -483,6 +483,7 @@ describe('ContentGalleryTile', () => {
                 <ContentGalleryTile
                     item={{ ...PLAYABLE_ITEM, previews: undefined }}
                     localContentId={null}
+                    selectionMode={selectionMode}
                     previewTarget={target}
                     onOpen={vi.fn()}
                 />
