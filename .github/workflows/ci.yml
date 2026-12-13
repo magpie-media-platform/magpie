@@ -32,6 +32,7 @@ env:
     Magpie.Extensions.Newznab
     Magpie.Extensions.OpenIdConnect
     Magpie.Extensions.OpenLibrary
+    Magpie.Extensions.PlayablePosters
     Magpie.Extensions.Plex
     Magpie.Extensions.Qbittorrent
     Magpie.Extensions.Sabnzbd
