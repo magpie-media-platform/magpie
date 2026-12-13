@@ -39,5 +39,3 @@ Several database backends are supported, with SQLite as the default which requir
 ## Documentation
 
 See the [documentation](docs/README.md) for using, administering, and extending Magpie.
-
-Contributions must follow the [AI Usage Policy](AI_POLICY.md).
