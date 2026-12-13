@@ -11,18 +11,22 @@ shift 4
 work="$(cygpath -m "$(mktemp -d)")"
 trap 'rm -rf "$work"' EXIT
 
+bsdtar="$(cygpath -u "$WINDIR")/System32/tar.exe"
 mkdir -p "$work/app" "$work/extensions"
-tar -xzf "$(cygpath -u "$app_archive")" -C "$work/app"
+"$bsdtar" -xzf "$app_archive" -C "$work/app"
 
 {
     echo '<Include xmlns="http://wixtoolset.org/schemas/v4/wxs">'
     for id in "$@"; do
         package="$packages/$id.$version.nupkg"
-        if [ "$(unzip -Z1 "$package" 'lib/**' | cut -d/ -f2 | sort -u | wc -l)" -ne 1 ]; then
+        target="$work/extensions/$id"
+        mkdir -p "$target"
+        "$bsdtar" -xf "$package" -C "$target" lib '*.nuspec'
+        frameworks=("$target"/lib/*)
+        if [[ ${#frameworks[@]} -ne 1 || ! -d "${frameworks[0]}" ]]; then
             echo "$package does not have exactly one lib folder" >&2
             exit 1
         fi
-        unzip -q "$package" 'lib/**' '*.nuspec' -d "$work/extensions/$id"
         echo "  <Feature Id=\"$id\" Title=\"$id\" AllowAdvertise=\"no\">"
         echo '    <Level Value="0" Condition="WIX_UPGRADE_DETECTED" />'
         (cd "$work/extensions" && find "$id" -type f) | while read -r file; do
