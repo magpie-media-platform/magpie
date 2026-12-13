@@ -66,7 +66,16 @@ public sealed class DownloadCleanupJobTests
             .ReturnsAsync([]);
         _downloadRepository
             .Setup(r => r.ListTransferAttemptsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync([]);
+            .ReturnsAsync((Guid id, CancellationToken _) =>
+            [
+                new Download
+                {
+                    Id = id,
+                    ExternalId = "client-transfer",
+                    Title = "Release",
+                    Status = DownloadStatus.Failed
+                }
+            ]);
         _downloadRepository
             .Setup(r => r.StampClientRemovedAsync(
                 It.IsAny<Guid>(),
@@ -619,14 +628,55 @@ public sealed class DownloadCleanupJobTests
             Times.Once);
     }
 
+    [Test]
+    public async Task ExecuteAsync_KeepsTheTransfer_WhenTheCandidateDisappearsBeforeCleanup()
+    {
+        // Arrange
+        var candidate = new DownloadCleanupCandidate
+        {
+            DownloadId = Guid.Parse("87c2ffc2-bed5-412b-a1ae-20becf798c03"),
+            ExternalId = "shared-transfer",
+            Title = "Release",
+            Status = DownloadStatus.Failed,
+            HeldByPolicy = false,
+            ProviderType = "torrent-client",
+            ClientName = "client",
+            Settings = new Dictionary<string, string>(),
+            CleanupDeleteFiles = true,
+            KeepFailedOnClient = false
+        };
+        _downloadRepository
+            .Setup(r => r.ListCleanupCandidatesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([candidate]);
+        _downloadRepository
+            .Setup(r => r.ListTransferAttemptsAsync(candidate.DownloadId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+
+        // Act
+        await _subject.ExecuteAsync(_jobContext).ConfigureAwait(false);
+
+        // Assert
+        _torrentIntegration.Verify(
+            integration => integration.RemoveDownloadAsync(
+                It.IsAny<string>(),
+                It.IsAny<bool>(),
+                It.IsAny<IReadOnlyDictionary<string, string>>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
     [TestCase(DownloadStatus.Imported, DownloadStatus.Downloaded, false)]
     [TestCase(DownloadStatus.Imported, DownloadStatus.Importing, false)]
     [TestCase(DownloadStatus.Faulted, DownloadStatus.Downloaded, false)]
     [TestCase(DownloadStatus.Faulted, DownloadStatus.Imported, true)]
+    [TestCase(DownloadStatus.Imported, DownloadStatus.Failed, false, true)]
+    [TestCase(DownloadStatus.Faulted, DownloadStatus.Faulted, false, true)]
+    [TestCase(DownloadStatus.Faulted, DownloadStatus.Imported, false, true)]
     public async Task ExecuteAsync_KeepsTheTransfer_WhenAnotherAttemptOfItStillNeedsIt(
         DownloadStatus candidateStatus,
         DownloadStatus attemptStatus,
-        bool attemptHeld)
+        bool attemptHeld,
+        bool hasRecovery = false)
     {
         // Arrange
         var candidate = new DownloadCleanupCandidate
@@ -662,7 +712,8 @@ public sealed class DownloadCleanupJobTests
                     ExternalId = "shared-transfer",
                     Title = "Release",
                     Status = attemptStatus,
-                    HeldByPolicy = attemptHeld
+                    HeldByPolicy = attemptHeld,
+                    ImportRecoveryState = hasRecovery ? "retained-recovery" : null
                 }
             ]);
 

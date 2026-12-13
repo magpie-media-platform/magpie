@@ -121,7 +121,8 @@ internal sealed class DownloadRepository(
                 var attempts = await ListTransferAttemptsAsync(candidateId, cancellationToken).ConfigureAwait(false);
                 var attemptIds = attempts.Select(attempt => attempt.Id).ToList();
                 examined.UnionWith(attemptIds);
-                if (attempts.Any(attempt => attempt.Status is DownloadStatus.Imported or DownloadStatus.Importing))
+                if (attempts.Any(attempt => attempt.ImportRecoveryState is not null ||
+                    attempt.Status is DownloadStatus.Imported or DownloadStatus.Importing))
                 {
                     continue;
                 }
@@ -2455,7 +2456,7 @@ internal sealed class DownloadRepository(
             var candidates = await (
                 from d in context.Downloads.AsNoTracking()
                 join c in context.DownloadClients.AsNoTracking() on d.DownloadClientId equals c.Id
-                where d.ClientRemovedAt == null &&
+                where d.ClientRemovedAt == null && d.ImportRecoveryState == null &&
                     c.Enabled &&
                     c.Status != IntegrationHealthStatus.Unhealthy &&
                     c.Status != IntegrationHealthStatus.Stale &&
@@ -2554,7 +2555,7 @@ internal sealed class DownloadRepository(
                     var snapshot = await (
                         from d in context.Downloads.AsNoTracking()
                         where d.Id == id
-                        select new { d.Title, d.Status })
+                        select new { d.Title, d.Status, d.ImportRecoveryState })
                         .FirstOrDefaultAsync(cancellationToken)
                         .ConfigureAwait(false);
 
@@ -2563,7 +2564,8 @@ internal sealed class DownloadRepository(
                         return new DownloadRetryResult { Outcome = DownloadRetryOutcome.NotFound };
                     }
 
-                    if (!DownloadStatuses.Failures.Contains(snapshot.Status))
+                    if (!DownloadStatuses.Failures.Contains(snapshot.Status) ||
+                        snapshot.ImportRecoveryState is not null)
                     {
                         return new DownloadRetryResult { Outcome = DownloadRetryOutcome.Conflict };
                     }
@@ -2587,7 +2589,7 @@ internal sealed class DownloadRepository(
                     const string operatorRetryReason = "Operator retry";
 
                     var updated = await context.Downloads
-                        .Where(d => d.Id == id && d.Status == snapshot.Status)
+                        .Where(d => d.Id == id && d.Status == snapshot.Status && d.ImportRecoveryState == null)
                         .ExecuteUpdateAsync(
                             s => s
                                 .SetProperty(d => d.Status, DownloadStatus.Cancelled)
@@ -2673,6 +2675,7 @@ internal sealed class DownloadRepository(
                             d.Id,
                             d.Status,
                             d.DateCompleted,
+                            d.ImportRecoveryState,
                             AnchorTimestamp = d.FailedAt ?? d.CreatedAt,
                             WantedItemId = (
                                 from scope in topmostScopes
@@ -2681,7 +2684,7 @@ internal sealed class DownloadRepository(
                                 select (Guid?)scope.ContentHierarchyItemId).FirstOrDefault(),
                         };
                     var ids = await anchors
-                        .Where(d => DownloadStatuses.Failures.Contains(d.Status) &&
+                        .Where(d => d.ImportRecoveryState == null && DownloadStatuses.Failures.Contains(d.Status) &&
                             (d.AnchorTimestamp < failedBefore ||
                                 (d.WantedItemId != null && anchors.Any(imported =>
                                     imported.Status == DownloadStatus.Imported &&
@@ -2697,7 +2700,8 @@ internal sealed class DownloadRepository(
 
                     var scope = await ListScopedContentAsync(ids, ct).ConfigureAwait(false);
                     var deleted = await context.Downloads
-                        .Where(d => ids.Contains(d.Id) && DownloadStatuses.Failures.Contains(d.Status))
+                        .Where(d => ids.Contains(d.Id) && d.ImportRecoveryState == null &&
+                            DownloadStatuses.Failures.Contains(d.Status))
                         .ExecuteDeleteAsync(ct).ConfigureAwait(false);
                     if (deleted > 0)
                     {

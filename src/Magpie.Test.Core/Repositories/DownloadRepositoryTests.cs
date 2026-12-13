@@ -1119,17 +1119,22 @@ public sealed class DownloadRepositoryTests
         }
     }
 
-    [TestCase(DownloadStatus.Queued)]
-    [TestCase(DownloadStatus.Downloading)]
-    [TestCase(DownloadStatus.Imported)]
-    [TestCase(DownloadStatus.Cancelled)]
-    public async Task RetryAsync_ReturnsConflictAndWritesNothing_WhenDownloadIsNotFailed(DownloadStatus startStatus)
+    [TestCase(DownloadStatus.Queued, null)]
+    [TestCase(DownloadStatus.Downloading, null)]
+    [TestCase(DownloadStatus.Imported, null)]
+    [TestCase(DownloadStatus.Cancelled, null)]
+    [TestCase(DownloadStatus.Failed, "{}")]
+    [TestCase(DownloadStatus.Faulted, "{}")]
+    public async Task RetryAsync_ReturnsConflictAndWritesNothing_WhenDownloadIsNotEligible(
+        DownloadStatus startStatus,
+        string? recovery)
     {
         // Arrange
         var download = new Download
         {
             DownloadClientId = _downloadClientId,
             ExternalId = "retry-conflict-ext",
+            ImportRecoveryState = recovery,
             Title = "NotFailed",
             Status = startStatus,
             CreatedAt = DateTime.UtcNow
@@ -3648,6 +3653,60 @@ public sealed class DownloadRepositoryTests
 
         // Assert
         Assert.That(result.Select(c => c.DownloadId), Is.EquivalentTo([failed.Id, imported.Id]));
+    }
+
+    [TestCase(DownloadStatus.Failed)]
+    [TestCase(DownloadStatus.Faulted)]
+    [TestCase(DownloadStatus.Imported)]
+    public async Task ListCleanupCandidatesAsync_ExcludesRecoveryRecords_WhenDownloadsAreTerminal(
+        DownloadStatus status)
+    {
+        // Arrange
+        var download = new Download
+        {
+            DownloadClientId = _downloadClientId,
+            ExternalId = "retained-recovery",
+            Title = "Retained recovery",
+            Status = status,
+            ImportRecoveryState = "retained-recovery"
+        };
+        await _subject.CreateAsync(download, _userId).ConfigureAwait(false);
+
+        // Act
+        var result = await _subject.ListCleanupCandidatesAsync().ConfigureAwait(false);
+
+        // Assert
+        Assert.That(result, Is.Empty);
+    }
+
+    [TestCase(DownloadStatus.Failed)]
+    [TestCase(DownloadStatus.Faulted)]
+    public async Task DeleteClearedFailedDownloadsAsync_PreservesRecovery_WhenFailureIsPastRetention(
+        DownloadStatus status)
+    {
+        // Arrange
+        var download = new Download
+        {
+            DownloadClientId = _downloadClientId,
+            ExternalId = "retained-recovery",
+            Title = "Retained recovery",
+            Status = status,
+            FailedAt = new DateTime(2026, 1, 1),
+            ImportRecoveryState = "retained-recovery"
+        };
+        await _subject.CreateAsync(download, _userId).ConfigureAwait(false);
+
+        // Act
+        var deleted = await _subject.DeleteClearedFailedDownloadsAsync(new DateTime(2026, 2, 1))
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(deleted, Is.Zero);
+            Assert.That(await _context.Downloads.AsNoTracking().Select(row => row.ImportRecoveryState).SingleAsync()
+                .ConfigureAwait(false), Is.EqualTo("retained-recovery"));
+        }
     }
 
     [Test]

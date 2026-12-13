@@ -677,6 +677,200 @@ public sealed class DownloadImportItemJobTests
         }
     }
 
+    [TestCase(null, "owned-version", "File recovery could not read the destination file identity.")]
+    [TestCase(
+        "different-file",
+        "owned-version",
+        "The destination file no longer matches its recorded identity or version.")]
+    [TestCase(
+        "owned-file",
+        "changed-version",
+        "The destination file no longer matches its recorded identity or version.")]
+    public void ExecuteAsync_FailsWithoutDeletingFiles_WhenRecoveryCannotVerifyDestination(
+        string? identity,
+        string version,
+        string reason)
+    {
+        // Arrange
+        _download.Status = DownloadStatus.Importing;
+        _download.ImportRecoveryState = """
+            {"Files":[{"Source":"/downloads/new.mkv","Destination":"/library/new.mkv","Mode":1,
+            "Size":100,"Identity":"owned-file","SourceIdentity":"source-file",
+            "SourceVersion":"owned-version","PublishedVersion":"owned-version"}],"Backups":[]}
+            """;
+        _fileSystem.Setup(files => files.GetFileSize(It.IsAny<string>())).Returns(100);
+        _fileSystem.Setup(files => files.GetFileIdentity("/library/new.mkv")).Returns(identity);
+        _fileSystem.Setup(files => files.GetFileIdentity("/downloads/new.mkv")).Returns("source-file");
+        _fileSystem.Setup(files => files.GetFileVersion("/library/new.mkv")).Returns(version);
+        using var source = new MemoryStream(new byte[100]);
+        using var destination = new MemoryStream(new byte[100]);
+        destination.WriteByte(1);
+        destination.Position = 0;
+        _fileSystem.Setup(files => files.OpenRead("/downloads/new.mkv")).Returns(source);
+        _fileSystem.Setup(files => files.OpenRead("/library/new.mkv")).Returns(destination);
+
+        // Act
+        var error = Assert.CatchAsync<InvalidOperationException>(() => _subject.ExecuteAsync(_jobContext));
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error!.Message, Does.Contain(reason));
+            _downloadRepository.Verify(repository => repository.MarkFailedAsync(
+                _download.Id,
+                DownloadStatus.Failed,
+                DownloadFailureReason.ImportFailed,
+                It.Is<string>(message => message.Contains(reason)),
+                "ImportFailed",
+                It.IsAny<string>(),
+                It.IsAny<DateTime>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<CancellationToken>()), Times.Once);
+            _downloadRepository.Verify(repository => repository.SetImportRecoveryStateAsync(
+                _download.Id,
+                null,
+                It.IsAny<string?>(),
+                It.IsAny<DateTime>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<CancellationToken>()), Times.Never);
+            _fileSystem.Verify(files => files.DeleteFile(It.IsAny<string>()), Times.Never);
+            _fileSystem.Verify(files => files.Move(
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<bool>()), Times.Never);
+        }
+    }
+
+    [Test]
+    public async Task ExecuteAsync_RecoversOwnedCopy_WhenOnlyItsRecordedVersionChanged()
+    {
+        // Arrange
+        _download.Status = DownloadStatus.Importing;
+        _download.ImportRecoveryState = """
+            {"Files":[{"Source":"/downloads/new.mkv","Destination":"/library/new.mkv","Mode":1,
+            "Size":100,"Identity":"owned-file","SourceIdentity":"source-file",
+            "SourceVersion":"owned-version","PublishedVersion":"owned-version"}],"Backups":[]}
+            """;
+        _fileSystem.Setup(files => files.GetFileSize(It.IsAny<string>())).Returns(100);
+        _fileSystem.Setup(files => files.GetFileIdentity("/downloads/new.mkv")).Returns("source-file");
+        _fileSystem.Setup(files => files.GetFileVersion("/library/new.mkv")).Returns("changed-version");
+        using var source = new MemoryStream(new byte[100]);
+        using var destination = new MemoryStream(new byte[100]);
+        _fileSystem.Setup(files => files.OpenRead("/downloads/new.mkv")).Returns(source);
+        _fileSystem.Setup(files => files.OpenRead("/library/new.mkv")).Returns(destination);
+        _downloadRepository.Setup(repository => repository.SetImportRecoveryStateAsync(
+                _download.Id,
+                It.IsAny<string?>(),
+                It.IsAny<string?>(),
+                It.IsAny<DateTime>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<Guid, string?, string?, DateTime, Guid?, CancellationToken>((_, state, _, _, _, _) =>
+                _download.ImportRecoveryState = state);
+
+        // Act
+        await _subject.ExecuteAsync(_jobContext).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_download.ImportRecoveryState, Is.Null);
+            _fileSystem.Verify(files => files.DeleteFile("/library/new.mkv"), Times.Once);
+            _fileSystem.Verify(files => files.DeleteFile("/downloads/new.mkv"), Times.Never);
+        }
+    }
+
+    [TestCase(true, "Rollback outcome: reverted. Reverted 1 of 1")]
+    [TestCase(false, "Rollback outcome: partially-reverted. Reverted 0 of 1")]
+    public void ExecuteAsync_ReportsStagedRecovery_WhenThePublishedVersionCheckpointFails(
+        bool restoreSucceeds,
+        string outcome)
+    {
+        // Arrange
+        if (!restoreSucceeds)
+        {
+            _fileSystem.Setup(files => files.Move(
+                It.Is<string>(path => Path.GetFileName(path) == "payload"),
+                "/downloads/new.mkv",
+                It.IsAny<bool>())).Throws<IOException>();
+        }
+
+        _fileSystem.Setup(files => files.GetFileSize(It.Is<string>(path => Path.GetFileName(path) == "payload")))
+            .Returns(0);
+        _fileSystem.Setup(files => files.GetFileSize(new FileInfo("/library/new.mkv").FullName))
+            .Throws<FileNotFoundException>();
+        _downloadRepository.SetupSequence(repository => repository.SetImportRecoveryStateAsync(
+                _download.Id,
+                It.Is<string?>(state => state != null &&
+                    state.Contains("\"PublishedVersion\":\"owned-version\"")),
+                null,
+                It.IsAny<DateTime>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Checkpoint failed."))
+            .Returns(Task.CompletedTask);
+
+        // Act
+        var exception = Assert.ThrowsAsync<InvalidOperationException>(() => _subject.ExecuteAsync(_jobContext));
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exception!.Message, Does.Contain("could not store file recovery state"));
+            Assert.That(exception.Message, Does.Contain(outcome));
+            if (!restoreSucceeds)
+            {
+                Assert.That(exception.Message, Does.Contain("File recovery could not restore a transferred file."));
+            }
+
+            _fileSystem.Verify(files => files.Move(
+                It.Is<string>(path => Path.GetFileName(path) == "payload"),
+                "/downloads/new.mkv",
+                It.IsAny<bool>()), Times.Once);
+        }
+    }
+
+    [Test]
+    public void ExecuteAsync_FailsWithRetainedRecovery_WhenAllRecordedFilesAreMissing()
+    {
+        // Arrange
+        _download.Status = DownloadStatus.Importing;
+        _download.ImportRecoveryState = """
+            {"Files":[{"Source":"/downloads/new.mkv","Destination":"/library/new.mkv","Mode":1,
+            "Size":100,"Identity":"owned-file","SourceIdentity":"source-file",
+            "SourceVersion":"owned-version","PublishedVersion":"owned-version"}],"Backups":[]}
+            """;
+        _fileSystem.Setup(files => files.GetFileSize(It.IsAny<string>())).Throws<FileNotFoundException>();
+
+        // Act
+        var error = Assert.CatchAsync<InvalidOperationException>(() => _subject.ExecuteAsync(_jobContext));
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error!.Message, Does.Contain("The import source and transferred files are missing."));
+            _downloadRepository.Verify(repository => repository.MarkFailedAsync(
+                _download.Id,
+                DownloadStatus.Failed,
+                DownloadFailureReason.ImportFailed,
+                It.Is<string>(message => message.Contains("The import source and transferred files are missing.")),
+                "ImportFailed",
+                It.IsAny<string>(),
+                It.IsAny<DateTime>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<CancellationToken>()), Times.Once);
+            _downloadRepository.Verify(repository => repository.SetImportRecoveryStateAsync(
+                _download.Id,
+                null,
+                It.IsAny<string?>(),
+                It.IsAny<DateTime>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<CancellationToken>()), Times.Never);
+        }
+    }
+
     [Test]
     public void Spec_DoesNotPopulateCollisionDefault_WhenPolicyShouldBeInherited()
     {
@@ -921,6 +1115,8 @@ public sealed class DownloadImportItemJobTests
     {
         // Arrange
         _release.Protocol = "torrent";
+        _fileSystem.Setup(files => files.GetFileIdentity("/downloads/a.mkv")).Returns("source-a");
+        _fileSystem.Setup(files => files.GetFileIdentity("/downloads/b.mkv")).Returns("source-b");
         var activities = new List<Activity>();
         using var trace = new Activity("test").Start();
         using var listener = new ActivityListener
@@ -2842,7 +3038,11 @@ public sealed class DownloadImportItemJobTests
                 DateTime,
                 Guid?,
                 Guid?,
-                CancellationToken>((_, _, _, reason, _, _, _, _, _, _) => failure = reason)
+                CancellationToken>((_, status, _, reason, _, _, _, _, _, _) =>
+            {
+                _download.Status = status;
+                failure = reason;
+            })
             .ReturnsAsync(true);
         _download.OutputPath = "/downloads/Release";
         _fileSystem.Setup(fileSystem => fileSystem.DirectoryExists("/downloads/Release")).Returns(true);
@@ -2886,7 +3086,11 @@ public sealed class DownloadImportItemJobTests
                 DateTime,
                 Guid?,
                 Guid?,
-                CancellationToken>((_, _, _, reason, _, _, _, _, _, _) => failure = reason)
+                CancellationToken>((_, status, _, reason, _, _, _, _, _, _) =>
+            {
+                _download.Status = status;
+                failure = reason;
+            })
             .ReturnsAsync(true);
         _download.OutputPath = "/downloads/Release";
         _fileSystem.Setup(fileSystem => fileSystem.DirectoryExists("/downloads/Release")).Returns(true);
