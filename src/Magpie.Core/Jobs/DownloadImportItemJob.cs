@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -65,6 +64,8 @@ internal sealed class DownloadImportItemJob(
     IProgressReporter progressReporter,
     IMediaInfoExtractor? mediaInfoExtractor = null) : IJob
 {
+    private readonly ImportFileRecovery _fileRecovery = new(fileSystem);
+
     private enum SkipReason
     {
         NotMonitored,
@@ -99,24 +100,6 @@ internal sealed class DownloadImportItemJob(
 
     private readonly record struct ReplaceSnapshot(MediaFile? ExistingMediaFile, long PriorSize);
 
-    private readonly record struct ReplaceBackup(
-        string OriginalPath,
-        string BackupPath,
-        long OriginalSize,
-        string? Identity = null,
-        string? Version = null);
-
-    private readonly record struct RecoveryFile(
-        string Source,
-        string Destination,
-        ImportMode Mode,
-        long Size,
-        string? SourceIdentity = null,
-        string? PrivatePath = null,
-        string? Identity = null,
-        string? SourceVersion = null,
-        string? PublishedVersion = null);
-
     private readonly record struct SupersededFile(
         Guid MediaFileId,
         Guid ContentHierarchyItemId,
@@ -127,8 +110,8 @@ internal sealed class DownloadImportItemJob(
 
     private sealed record CapacityRecovery
     {
-        public List<RecoveryFile> Files { get; set; } = [];
-        public List<ReplaceBackup> Backups { get; set; } = [];
+        public List<ImportRecoveryFile> Files { get; set; } = [];
+        public List<ImportReplacementBackup> Backups { get; set; } = [];
         public List<ImportedContent> Imports { get; set; } = [];
         public List<SupersededFile> Superseded { get; set; } = [];
         public string? Reason { get; set; }
@@ -136,29 +119,26 @@ internal sealed class DownloadImportItemJob(
 
     private sealed record ImportedContent(ContentEventImpact Impact, int FileCount, Guid? UserId, Guid? CorrelationId);
 
-    private sealed class CapacityWaitingException(string message) : IOException(message);
+    private sealed class ImportWaitingException(string message, Exception? innerException = null)
+        : IOException(message, innerException);
 
     private sealed class ImportSizeUnavailableException() : IOException("The import file size is unavailable.");
 
     private readonly record struct TransferResult(
         IReadOnlyList<TransferredOperation> Transferred,
-        IReadOnlyList<ReplaceBackup> ReplaceBackups,
-        IReadOnlyList<RecoveryFile> RecoveryFiles);
+        IReadOnlyList<ImportReplacementBackup> ReplaceBackups,
+        IReadOnlyList<ImportRecoveryFile> RecoveryFiles);
 
     private readonly record struct RollbackResult(
         int TransferCount,
         int RevertedTransferCount,
         int ReplaceBackupCount,
         int RestoredReplaceBackupCount,
-        IReadOnlyList<TransferredOperation> RemainingTransfers,
-        IReadOnlyList<ReplaceBackup> RemainingBackups)
+        string? Failure)
     {
-        public bool HasWork => TransferCount > 0 || ReplaceBackupCount > 0;
+        public bool HasWork => TransferCount > 0 || ReplaceBackupCount > 0 || Failure is not null;
 
-        public bool IsComplete =>
-            RevertedTransferCount == TransferCount && RestoredReplaceBackupCount == ReplaceBackupCount;
-
-        public string Outcome => IsComplete ? "reverted" : "partially-reverted";
+        public string Outcome => Failure is null ? "reverted" : "partially-reverted";
     }
 
     private readonly record struct ResolvedItemImport(
@@ -365,6 +345,11 @@ internal sealed class DownloadImportItemJob(
                 OperatingSystem.IsLinux() && exception.HResult == 122 ||
                 OperatingSystem.IsMacOS() && exception.HResult == 69);
     }
+
+    private static bool IsLockContention(IOException error) =>
+        error.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021) ||
+        OperatingSystem.IsLinux() && error.HResult == 11 ||
+        (OperatingSystem.IsMacOS() || OperatingSystem.IsFreeBSD()) && error.HResult == 35;
 
     private static bool HasSampleDirectorySegment(string filePath)
     {
@@ -640,9 +625,13 @@ internal sealed class DownloadImportItemJob(
             {
                 var recovery = JsonSerializer.Deserialize<CapacityRecovery>(storedRecovery) ??
                     throw new DownloadFileSafetyException("The import recovery state is empty.");
-                using var paths = AcquireImportPaths(recovery.Files, recovery.Backups);
-                await CompleteCommittedImportAsync(download, recovery, userId, cancellationToken)
-                    .ConfigureAwait(false);
+                using (AcquireImportPaths(recovery.Files, recovery.Backups))
+                {
+                    await CompleteCommittedImportAsync(download, recovery, userId, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
+                await QueueWaitingTransferAttemptsAsync(downloadId, correlationId).ConfigureAwait(false);
             }
 
             progressReporter.Report(1, "The import completed.");
@@ -663,21 +652,11 @@ internal sealed class DownloadImportItemJob(
 
         if (!dryRun && download.Status == DownloadStatus.Downloaded)
         {
-            var (started, attemptImporting) = await StartImportAsync(
-                downloadId,
-                collisionMode,
-                userId,
-                cancellationToken)
+            var reason = await StartImportAsync(downloadId, collisionMode, userId, cancellationToken)
                 .ConfigureAwait(false);
-            if (attemptImporting)
+            if (reason is not null)
             {
-                progressReporter.Report(1, "Another download of the same client transfer is importing.");
-                return;
-            }
-
-            if (!started)
-            {
-                progressReporter.Report(1, "The download status changed before import could start.");
+                progressReporter.Report(1, reason);
                 return;
             }
         }
@@ -714,47 +693,33 @@ internal sealed class DownloadImportItemJob(
         {
             throw;
         }
-        catch (CapacityWaitingException ex)
+        catch (ImportWaitingException ex) when (!dryRun)
         {
+            await downloadRepository.SetImportCapacityReasonAsync(
+                downloadId,
+                ex.Message,
+                timeProvider.GetUtcNow().UtcDateTime,
+                userId,
+                CancellationToken.None).ConfigureAwait(false);
+
             progressReporter.Report(1, ex.Message);
             DownloadTelemetry.Imports.Add(1, new("outcome", "waiting"), dryRunTag);
         }
-        catch (DownloadFileSafetyException ex)
-        {
-            var current = await downloadRepository.GetByIdAsync(downloadId, CancellationToken.None)
-                .ConfigureAwait(false);
-            if (current?.Status == DownloadStatus.Importing)
-            {
-                var reason = current.ImportRecoveryState is null ? ex.Message :
-                    ex.Message + " File recovery is incomplete; cleanup is deferred.";
-                await downloadRepository.SetImportCapacityReasonAsync(
-                    downloadId,
-                    reason,
-                    timeProvider.GetUtcNow().UtcDateTime,
-                    userId,
-                    CancellationToken.None).ConfigureAwait(false);
-            }
-
-            DownloadTelemetry.Imports.Add(1, new("outcome", "failure"), dryRunTag);
-            throw;
-        }
         catch (Exception ex) when (!dryRun)
         {
+            DownloadTelemetry.Imports.Add(1, new("outcome", "failure"), dryRunTag);
             var current = await downloadRepository.GetByIdAsync(downloadId, CancellationToken.None)
                 .ConfigureAwait(false);
-            if (current is null || current.Status == DownloadStatus.Imported || current.ImportRecoveryState is not null)
+            if (current is null || DownloadStatuses.Finished.Contains(current.Status))
             {
-                throw new DownloadFileSafetyException(
-                    "The import failed after file ownership changed. Its files and current status are retained.",
-                    ex);
+                throw;
             }
 
             activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
             activity?.AddException(ex);
             activity?.SetTag("error.type", ex.GetType().FullName);
             activity?.SetTag("magpie.download.failure_reason", nameof(DownloadFailureReason.ImportFailed));
-            DownloadTelemetry.Imports.Add(1, new("outcome", "failure"), dryRunTag);
-            await MarkImportFailedAsync(download, userId, correlationId, ex, cancellationToken)
+            await MarkImportFailedAsync(current, userId, correlationId, ex, cancellationToken)
                 .ConfigureAwait(false);
             throw;
         }
@@ -773,7 +738,8 @@ internal sealed class DownloadImportItemJob(
         {
             var attempts = await downloadRepository.ListTransferAttemptsAsync(downloadId, CancellationToken.None)
                 .ConfigureAwait(false);
-            if (attempts.Any(attempt => attempt.Id == downloadId && attempt.Status == DownloadStatus.Importing))
+            if (attempts.Any(attempt =>
+                attempt.Status == DownloadStatus.Importing || attempt.ImportRecoveryState is not null))
             {
                 return;
             }
@@ -832,7 +798,7 @@ internal sealed class DownloadImportItemJob(
         }
     }
 
-    private async Task<(bool Started, bool AttemptImporting)> StartImportAsync(
+    private async Task<string?> StartImportAsync(
         Guid downloadId,
         ImportCollisionMode? collisionMode,
         Guid? userId,
@@ -849,9 +815,17 @@ internal sealed class DownloadImportItemJob(
 
                 var attempts = await downloadRepository.ListTransferAttemptsAsync(downloadId, ct)
                     .ConfigureAwait(false);
-                if (attempts.Any(attempt => attempt.Id != downloadId && attempt.Status == DownloadStatus.Importing))
+                var others = attempts.Where(attempt => attempt.Id != downloadId).ToList();
+                if (others.Any(attempt => attempt.Status == DownloadStatus.Failed &&
+                    attempt.ImportRecoveryState is not null))
                 {
-                    return (false, true);
+                    return "Resolve the failed import of this client transfer before retrying.";
+                }
+
+                if (others.Any(attempt => attempt.Status == DownloadStatus.Importing ||
+                    attempt.ImportRecoveryState is not null))
+                {
+                    return "Another download of the same client transfer is importing.";
                 }
 
                 var now = timeProvider.GetUtcNow().UtcDateTime;
@@ -859,7 +833,7 @@ internal sealed class DownloadImportItemJob(
                     ? await downloadRepository.MarkImportingAsync(downloadId, now, userId, ct).ConfigureAwait(false)
                     : await downloadRepository.MarkImportingAsync(downloadId, now, userId, collisionMode, ct)
                         .ConfigureAwait(false);
-                return (started, false);
+                return started ? null : "The download status changed before import could start.";
             },
             cancellationToken).ConfigureAwait(false);
     }
@@ -887,7 +861,7 @@ internal sealed class DownloadImportItemJob(
             }
             catch (Exception ex)
             {
-                throw new DownloadFileSafetyException("The import recovery state could not be read. " + ex.Message);
+                throw new DownloadFileSafetyException("The import recovery state could not be read.", ex);
             }
 
             recovery.Reason ??= "The import was interrupted.";
@@ -896,8 +870,8 @@ internal sealed class DownloadImportItemJob(
             if (!await RecoverCapacityTransferAsync(downloadId, recovery, userId, cancellationToken)
                 .ConfigureAwait(false))
             {
-                progress.Report(1, recovery.Reason + " File recovery is incomplete; the original files are retained.");
-                return false;
+                throw new DownloadFileSafetyException(
+                    recovery.Reason + " File recovery is incomplete. The import retained the recovery data.");
             }
         }
 
@@ -1138,8 +1112,7 @@ internal sealed class DownloadImportItemJob(
                     transferred.Count - recovery.Files.Count,
                     transferResult.ReplaceBackups.Count,
                     transferResult.ReplaceBackups.Count - recovery.Backups.Count,
-                    [],
-                    recovery.Backups);
+                    complete ? null : recovery.Reason);
                 RecordRollbackOutcome(importActivity, rollback);
                 if (complete)
                 {
@@ -2037,7 +2010,7 @@ internal sealed class DownloadImportItemJob(
 
         var pathLock = AcquireImportPaths(
             plannedOps.Select(op =>
-                new RecoveryFile(op.Source, op.Destination, transferMode, 0)).ToList(),
+                new ImportRecoveryFile(op.Source, op.Destination, transferMode, 0)).ToList(),
             []);
         try
         {
@@ -2255,17 +2228,17 @@ internal sealed class DownloadImportItemJob(
         activity?.SetTag("magpie.import.file_count", plannedOps.Count);
         activity?.SetTag("magpie.import.transfer_mode", TransferModeName(transferMode));
 
-        var backups = new List<ReplaceBackup>(replaceTargets.Count);
+        var backups = new List<ImportReplacementBackup>(replaceTargets.Count);
         var transferred = new List<TransferredOperation>(plannedOps.Count);
-        var recoveryFiles = new List<RecoveryFile>(plannedOps.Count);
-        ReplaceBackup? pendingBackup = null;
+        var recoveryFiles = new List<ImportRecoveryFile>(plannedOps.Count);
+        ImportReplacementBackup? pendingBackup = null;
         var failingOp = default(ImportFileOperation);
         try
         {
             foreach (var target in replaceTargets)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var backup = new ReplaceBackup(
+                var backup = new ImportReplacementBackup(
                     target,
                     BuildBackupPath(target, downloadId),
                     fileSystem.GetFileSize(target),
@@ -2306,7 +2279,7 @@ internal sealed class DownloadImportItemJob(
                 }
 
                 var privatePath = Path.Combine(destDir!, ".magpie-import-" + Guid.NewGuid().ToString("N"), "payload");
-                var recoveryFile = new RecoveryFile(
+                var recoveryFile = new ImportRecoveryFile(
                     op.Source,
                     op.Destination,
                     transferMode,
@@ -2350,6 +2323,7 @@ internal sealed class DownloadImportItemJob(
                     throw new DownloadFileSafetyException("The transfer did not establish file ownership.");
                 }
 
+                transferred.Add(new TransferredOperation(op, transferMode));
                 recoveryFile = recoveryFile with { PublishedVersion = RequireFileVersion(privatePath) };
                 recoveryFiles[i] = recoveryFile;
                 await StoreCapacityRecoveryAsync(
@@ -2363,7 +2337,6 @@ internal sealed class DownloadImportItemJob(
                     cancellationToken).ConfigureAwait(false);
                 fileSystem.Move(privatePath, op.Destination);
                 RemoveStagingDirectory(recoveryFile);
-                transferred.Add(new TransferredOperation(op, transferMode));
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -2371,8 +2344,8 @@ internal sealed class DownloadImportItemJob(
         catch (OperationCanceledException)
         {
             var rollback = await RollbackTransfersAsync(
+                transferred.Count,
                 recoveryFiles,
-                transferred,
                 pendingBackup is { } cancelledBackup ? [.. backups, cancelledBackup] : backups,
                 downloadId,
                 userId,
@@ -2382,14 +2355,10 @@ internal sealed class DownloadImportItemJob(
 
             throw;
         }
-        catch (DownloadFileSafetyException)
-        {
-            throw;
-        }
         catch (Exception ex)
         {
-            if (IsCapacityFailure(ex) || ex is FileSystem.StorageCapacityUnavailableException or
-                ImportSizeUnavailableException)
+            if (ex is not DownloadFileSafetyException && (IsCapacityFailure(ex) ||
+                ex is FileSystem.StorageCapacityUnavailableException or ImportSizeUnavailableException))
             {
                 string reason;
                 if (ex is FileSystem.StorageCapacityUnavailableException unavailable)
@@ -2435,8 +2404,14 @@ internal sealed class DownloadImportItemJob(
                 cancellationToken.ThrowIfCancellationRequested();
                 var complete = await RecoverCapacityTransferAsync(downloadId, recovery, userId, cancellationToken)
                     .ConfigureAwait(false);
-                throw new CapacityWaitingException(complete ? reason :
-                    reason + " File recovery is incomplete; the original files are retained.");
+                if (!complete)
+                {
+                    throw new DownloadFileSafetyException(
+                        recovery.Reason + " File recovery is incomplete. The import retained the recovery data.",
+                        ex);
+                }
+
+                throw new ImportWaitingException(reason);
             }
 
             activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
@@ -2451,8 +2426,8 @@ internal sealed class DownloadImportItemJob(
                 downloadId);
 
             var rollback = await RollbackTransfersAsync(
+                transferred.Count,
                 recoveryFiles,
-                transferred,
                 pendingBackup is { } failedBackup ? [.. backups, failedBackup] : backups,
                 downloadId,
                 userId,
@@ -2466,6 +2441,7 @@ internal sealed class DownloadImportItemJob(
                 $"Reverted {rollback.RevertedTransferCount} of {rollback.TransferCount} transferred file(s) and " +
                 $"restored {rollback.RestoredReplaceBackupCount} of {rollback.ReplaceBackupCount} " +
                 "pre-existing file(s). " +
+                (rollback.Failure is null ? string.Empty : rollback.Failure + " ") +
                 $"Failing transfer: {failingOp.Source} -> {failingOp.Destination}. {ex.Message}",
                 ex);
         }
@@ -2488,7 +2464,7 @@ internal sealed class DownloadImportItemJob(
                 downloadId,
                 pending ? JsonSerializer.Serialize(recovery) : null,
                 pending && recovery.Reason is not null ?
-                    recovery.Reason + " File recovery is incomplete; the original files are retained." :
+                    recovery.Reason + " File recovery is incomplete." :
                     recovery.Reason,
                 timeProvider.GetUtcNow().UtcDateTime,
                 userId,
@@ -2500,11 +2476,13 @@ internal sealed class DownloadImportItemJob(
         }
         catch (Exception ex)
         {
-            throw new DownloadFileSafetyException("The import could not store file recovery state. " + ex.Message);
+            throw new DownloadFileSafetyException("The import could not store file recovery state.", ex);
         }
     }
 
-    private IDisposable AcquireImportPaths(IReadOnlyList<RecoveryFile> files, IReadOnlyList<ReplaceBackup> backups)
+    private IDisposable AcquireImportPaths(
+        IReadOnlyList<ImportRecoveryFile> files,
+        IReadOnlyList<ImportReplacementBackup> backups)
     {
         try
         {
@@ -2512,13 +2490,15 @@ internal sealed class DownloadImportItemJob(
                     new[] { file.Source, file.Destination } : [file.Destination])
                 .Concat(backups.Select(backup => backup.OriginalPath)).Distinct(PathComparer).ToList());
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        catch (IOException ex) when (IsCapacityFailure(ex))
         {
-            throw new DownloadFileSafetyException(
-                IsCapacityFailure(ex) ?
-                    "Waiting for destination capacity: file coordination reported insufficient space." :
-                    "Waiting for exclusive access to the import files.",
+            throw new ImportWaitingException(
+                "Waiting for destination capacity: file coordination reported insufficient space.",
                 ex);
+        }
+        catch (IOException ex) when (IsLockContention(ex))
+        {
+            throw new ImportWaitingException("Waiting for exclusive access to the import files.", ex);
         }
     }
 
@@ -2526,7 +2506,7 @@ internal sealed class DownloadImportItemJob(
         throw new FileSystem.FileOwnershipUnavailableException(
             "The file identity is unavailable, so the import cannot confirm file ownership.");
 
-    private void RemoveStagingDirectory(RecoveryFile file)
+    private void RemoveStagingDirectory(ImportRecoveryFile file)
     {
         var directory = Path.GetDirectoryName(file.PrivatePath);
         if (Path.GetFileName(file.PrivatePath) != "payload" ||
@@ -2571,22 +2551,6 @@ internal sealed class DownloadImportItemJob(
         throw new ImportSizeUnavailableException();
     }
 
-    private long? ReadRecoverySize(string path)
-    {
-        try
-        {
-            return fileSystem.GetFileSize(path);
-        }
-        catch (FileNotFoundException)
-        {
-            return null;
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return null;
-        }
-    }
-
     private async Task<bool> RecoverCapacityTransferAsync(
         Guid downloadId,
         CapacityRecovery recovery,
@@ -2597,157 +2561,82 @@ internal sealed class DownloadImportItemJob(
         {
             cancellationToken.ThrowIfCancellationRequested();
             var file = recovery.Files[i];
+            string? failure;
             try
             {
-                var sourceSize = ReadRecoverySize(file.Source);
-                var sourceSafe = sourceSize == file.Size && file.SourceIdentity is not null &&
-                    fileSystem.GetFileIdentity(file.Source) == file.SourceIdentity && file.SourceVersion is not null &&
-                    fileSystem.GetFileVersion(file.Source) == file.SourceVersion;
-                var destinationSize = ReadRecoverySize(file.Destination);
-                var destinationVersion = fileSystem.GetFileVersion(file.Destination);
-                var destinationOwned = destinationSize is not null && file.Identity is not null &&
-                    fileSystem.GetFileIdentity(file.Destination) == file.Identity &&
-                    file.PublishedVersion is not null &&
-                    destinationVersion == file.PublishedVersion;
-
-                if (!destinationOwned &&
-                    sourceSafe &&
-                    destinationSize == file.Size &&
-                    file.Identity is not null &&
-                    fileSystem.GetFileIdentity(file.Destination) == file.Identity &&
-                    destinationVersion is not null)
-                {
-                    using var source = fileSystem.OpenRead(file.Source);
-                    using var destination = fileSystem.OpenRead(file.Destination);
-
-                    var sourceHash = await SHA256.HashDataAsync(source, cancellationToken).ConfigureAwait(false);
-                    var targetHash = await SHA256.HashDataAsync(destination, cancellationToken).ConfigureAwait(false);
-
-                    destinationOwned = sourceHash.AsSpan().SequenceEqual(targetHash) &&
-                        fileSystem.GetFileIdentity(file.Source) == file.SourceIdentity &&
-                        fileSystem.GetFileVersion(file.Source) == file.SourceVersion &&
-                        fileSystem.GetFileIdentity(file.Destination) == file.Identity &&
-                        fileSystem.GetFileVersion(file.Destination) == destinationVersion;
-                }
-
-                var privateSize = file.PrivatePath is null ? null : ReadRecoverySize(file.PrivatePath);
-                var privateOwned = privateSize is not null &&
-                    file.Identity is not null &&
-                    fileSystem.GetFileIdentity(file.PrivatePath!) == file.Identity;
-                var ownedPath = privateOwned ? file.PrivatePath : destinationOwned ? file.Destination : null;
-                var ownedSize = privateOwned ? privateSize : destinationOwned ? destinationSize : null;
-                if (ownedPath is not null)
-                {
-                    if (sourceSafe)
-                    {
-                        fileSystem.DeleteFile(ownedPath);
-                    }
-                    else if (file.Mode == ImportMode.Move && sourceSize is null && ownedSize == file.Size &&
-                        file.SourceVersion is not null && fileSystem.GetFileVersion(ownedPath) == file.SourceVersion &&
-                        fileSystem.GetStorageCapacity(ownedPath)?.VolumeId is { } volume &&
-                        volume == fileSystem.GetStorageCapacity(file.Source)?.VolumeId)
-                    {
-                        fileSystem.Move(ownedPath, file.Source);
-                    }
-                    else
-                    {
-                        continue;
-                    }
-                }
-                else if (!sourceSafe)
-                {
-                    continue;
-                }
-
-                if (destinationSize is not null && (!destinationOwned || ownedPath != file.Destination))
-                {
-                    recovery.Reason = "File recovery is waiting because another file occupies the destination.";
-                    await StoreCapacityRecoveryAsync(downloadId, recovery, userId, cancellationToken)
-                        .ConfigureAwait(false);
-                    continue;
-                }
+                failure = await _fileRecovery.RestoreTransferAsync(file, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 logger.LogWarning(ex, "The import could not restore a transfer for download {DownloadId}", downloadId);
-                continue;
+                failure = "File recovery could not restore a transferred file.";
             }
 
-            RemoveStagingDirectory(file);
-            recovery.Files.RemoveAt(i);
+            if (failure is null)
+            {
+                RemoveStagingDirectory(file);
+                recovery.Files.RemoveAt(i);
+            }
+            else
+            {
+                recovery.Reason = failure;
+            }
+
             await StoreCapacityRecoveryAsync(downloadId, recovery, userId, cancellationToken).ConfigureAwait(false);
         }
 
-        if (recovery.Files.Count == 0)
+        if (recovery.Files.Count > 0)
         {
-            for (var i = recovery.Backups.Count - 1; i >= 0; i--)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var backup = recovery.Backups[i];
-                try
-                {
-                    var backupSize = ReadRecoverySize(backup.BackupPath);
-                    var originalSize = ReadRecoverySize(backup.OriginalPath);
-                    if (backup.Identity is null)
-                    {
-                        continue;
-                    }
-
-                    if (backupSize is not null)
-                    {
-                        if (fileSystem.GetFileIdentity(backup.BackupPath) != backup.Identity ||
-                            backup.Version is null || fileSystem.GetFileVersion(backup.BackupPath) != backup.Version ||
-                            originalSize is not null)
-                        {
-                            continue;
-                        }
-
-                        fileSystem.Move(backup.BackupPath, backup.OriginalPath);
-                    }
-                    else if (originalSize != backup.OriginalSize ||
-                        fileSystem.GetFileIdentity(backup.OriginalPath) != backup.Identity || backup.Version is null ||
-                        fileSystem.GetFileVersion(backup.OriginalPath) != backup.Version)
-                    {
-                        continue;
-                    }
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    logger.LogWarning(
-                        ex,
-                        "The import could not restore a replacement for download {DownloadId}",
-                        downloadId);
-                    continue;
-                }
-
-                recovery.Backups.RemoveAt(i);
-                await StoreCapacityRecoveryAsync(downloadId, recovery, userId, cancellationToken).ConfigureAwait(false);
-            }
+            return false;
         }
 
-        return recovery.Files.Count == 0 && recovery.Backups.Count == 0;
+        for (var i = recovery.Backups.Count - 1; i >= 0; i--)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                if (_fileRecovery.TryRestoreBackup(recovery.Backups[i]))
+                {
+                    recovery.Backups.RemoveAt(i);
+                }
+                else
+                {
+                    recovery.Reason = "File recovery could not verify the original file or its backup.";
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(
+                    ex,
+                    "The import could not restore a replacement for download {DownloadId}",
+                    downloadId);
+                recovery.Reason = "File recovery could not restore the replacement backup.";
+            }
+
+            await StoreCapacityRecoveryAsync(downloadId, recovery, userId, cancellationToken).ConfigureAwait(false);
+        }
+
+        return recovery.Backups.Count == 0;
     }
 
     private async Task<RollbackResult> RollbackTransfersAsync(
-        IReadOnlyList<RecoveryFile> files,
-        IReadOnlyList<TransferredOperation> transferred,
-        IReadOnlyList<ReplaceBackup> backups,
+        int transferred,
+        IReadOnlyList<ImportRecoveryFile> files,
+        IReadOnlyList<ImportReplacementBackup> backups,
         Guid downloadId,
         Guid? userId,
         string reason)
     {
         var recovery = new CapacityRecovery { Files = [.. files], Backups = [.. backups], Reason = reason };
         await StoreCapacityRecoveryAsync(downloadId, recovery, userId, CancellationToken.None).ConfigureAwait(false);
-        await RecoverCapacityTransferAsync(downloadId, recovery, userId, CancellationToken.None).ConfigureAwait(false);
-        var remaining = transferred.Where(entry => recovery.Files.Any(file =>
-            file.Destination == entry.Operation.Destination)).ToList();
+        var complete = await RecoverCapacityTransferAsync(downloadId, recovery, userId, CancellationToken.None)
+            .ConfigureAwait(false);
         return new RollbackResult(
-            transferred.Count,
-            transferred.Count - remaining.Count,
+            transferred,
+            transferred - files.Take(transferred).Intersect(recovery.Files).Count(),
             backups.Count,
             backups.Count - recovery.Backups.Count,
-            remaining,
-            recovery.Backups);
+            complete ? null : recovery.Reason);
     }
 
     private async Task CompleteCommittedImportAsync(
@@ -2914,7 +2803,8 @@ internal sealed class DownloadImportItemJob(
 
         try
         {
-            if (files.Any(file => file.Identity is null || ReadRecoverySize(file.Destination) != file.Size ||
+            if (files.Any(file => file.Identity is null ||
+                    _fileRecovery.GetSizeIfPresent(file.Destination) != file.Size ||
                     fileSystem.GetFileIdentity(file.Destination) != file.Identity || file.PublishedVersion is null ||
                     fileSystem.GetFileVersion(file.Destination) != file.PublishedVersion))
             {
@@ -2934,7 +2824,7 @@ internal sealed class DownloadImportItemJob(
         {
             try
             {
-                if (ReadRecoverySize(file.Source) is not null)
+                if (_fileRecovery.GetSizeIfPresent(file.Source) is not null)
                 {
                     var identity = fileSystem.GetFileIdentity(file.Source);
                     if (identity is null || file.SourceIdentity is null || identity != file.SourceIdentity ||
@@ -2962,7 +2852,7 @@ internal sealed class DownloadImportItemJob(
         {
             try
             {
-                if (ReadRecoverySize(backup.BackupPath) is not null)
+                if (_fileRecovery.GetSizeIfPresent(backup.BackupPath) is not null)
                 {
                     if (backup.Identity is null || fileSystem.GetFileIdentity(backup.BackupPath) != backup.Identity ||
                         backup.Version is null || fileSystem.GetFileVersion(backup.BackupPath) != backup.Version)
@@ -3439,7 +3329,9 @@ internal sealed class DownloadImportItemJob(
         Exception cause,
         CancellationToken cancellationToken)
     {
-        var status = cause is ImportTargetMissingException ? DownloadStatus.Failed : DownloadStatus.Faulted;
+        var status = cause is ImportTargetMissingException || download.ImportRecoveryState is not null
+            ? DownloadStatus.Failed
+            : DownloadStatus.Faulted;
         await MarkFailedCoreAsync(
             download,
             status,

@@ -204,9 +204,12 @@ public sealed class FulfilledDownloadCancellationTests
         }
     }
 
-    [TestCase(DownloadStatus.Imported)]
-    [TestCase(DownloadStatus.Importing)]
-    public async Task ExecuteAsync_PreservesSharedTransfer_WhenAnAliasIsImportedOrImporting(DownloadStatus status)
+    [TestCase(DownloadStatus.Imported, null)]
+    [TestCase(DownloadStatus.Importing, null)]
+    [TestCase(DownloadStatus.Failed, "{}")]
+    public async Task ExecuteAsync_PreservesSharedTransfer_WhenAnAliasOwnsImportFiles(
+        DownloadStatus status,
+        string? recovery)
     {
         // Arrange
         var alias = new Download
@@ -214,6 +217,7 @@ public sealed class FulfilledDownloadCancellationTests
             DownloadClientId = _client.Id,
             ExternalId = "fulfilled",
             Title = "Protected alias",
+            ImportRecoveryState = recovery,
             Status = status
         };
         _context.Downloads.Add(alias);

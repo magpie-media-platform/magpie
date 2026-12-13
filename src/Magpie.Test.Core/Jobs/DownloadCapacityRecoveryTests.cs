@@ -49,6 +49,7 @@ public sealed class DownloadCapacityRecoveryTests
     private SqliteConnection _template = null!;
     private IDownloadRepository _downloads = null!;
     private DownloadImportItemJob _import = null!;
+    private Mock<IProgressReporter> _progress = null!;
     private Mock<IFileSystem> _files = null!;
     private Mock<IJobManager> _jobs = null!;
     private Mock<IJobExecutionRepository> _executions = null!;
@@ -217,13 +218,14 @@ public sealed class DownloadCapacityRecoveryTests
         _jobs = new Mock<IJobManager>();
         _scan = new DownloadImportScanJob(_downloads, executions.Object, _jobs.Object, _time,
             NullLogger<DownloadImportScanJob>.Instance, Mock.Of<IProgressReporter>());
+        _progress = new Mock<IProgressReporter>();
         _import = new DownloadImportItemJob(audits, _downloads, roots.Object, nodes.Object, media, releases.Object,
             Mock.Of<IReleaseScopeRepository>(), scopes, executions.Object, _jobs.Object, _files.Object,
             Mock.Of<IContentTypeRegistry>(), rename.Object, blocked.Object, mappings.Object,
             Mock.Of<IDownloadClientRepository>(), Mock.Of<IRemotePathMappingService>(), transactions,
             Mock.Of<IQualityService>(), contents.Object, contentService.Object,
             Mock.Of<ILibraryImportService>(),
-            events, evaluation.Object, _time, NullLogger<DownloadImportItemJob>.Instance, Mock.Of<IProgressReporter>());
+            events, evaluation.Object, _time, NullLogger<DownloadImportItemJob>.Instance, _progress.Object);
         _job = new JobContext(Guid.NewGuid(), null, null, null, JobExecutionMode.Queue,
             new Dictionary<string, string> { ["downloadId"] = _download.Id.ToString("D") }, null);
     }
@@ -383,8 +385,12 @@ public sealed class DownloadCapacityRecoveryTests
         }
     }
 
-    [Test]
-    public async Task ExecuteAsync_LeavesItDownloadedWithoutQueueing_WhenAnotherAttemptOfTheTransferIsImporting()
+    [TestCase(DownloadStatus.Importing, null, "Another download of the same client transfer is importing.")]
+    [TestCase(DownloadStatus.Failed, "{}", "Resolve the failed import of this client transfer before retrying.")]
+    public async Task ExecuteAsync_LeavesItDownloadedWithoutQueueing_WhenAnotherAttemptOwnsTheTransfer(
+        DownloadStatus status,
+        string? recovery,
+        string reason)
     {
         // Arrange
         var importing = new Download
@@ -393,7 +399,8 @@ public sealed class DownloadCapacityRecoveryTests
             ExternalId = "original-client-transfer",
             DownloadClientId = _download.DownloadClientId,
             ReleaseId = _release.Id,
-            Status = DownloadStatus.Importing,
+            Status = status,
+            ImportRecoveryState = recovery,
             OutputPath = "/downloads/film.mkv",
             DateCompleted = _time.GetUtcNow().UtcDateTime,
             CreatedAt = _time.GetUtcNow().UtcDateTime
@@ -411,11 +418,48 @@ public sealed class DownloadCapacityRecoveryTests
         {
             Assert.That(stored!.Status, Is.EqualTo(DownloadStatus.Downloaded));
             Assert.That(stored.FailureReason, Is.Null);
+            _progress.Verify(progress => progress.Report(1, reason), Times.Once);
             _jobs.Verify(jobs => jobs.ExecuteAsync(
                 It.IsAny<JobEnqueueRequest>(),
                 It.IsAny<CancellationToken>()), Times.Never);
             _files.Verify(files => files.TransferToOwnedPathAsync(It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<ImportMode>(), It.IsAny<Func<string, Task>>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+    }
+
+    [Test]
+    public async Task ExecuteAsync_QueuesWaitingAttempt_WhenCommittedRecoveryFinishesOnRetry()
+    {
+        // Arrange
+        var imported = new Download
+        {
+            Title = "Film",
+            ExternalId = "original-client-transfer",
+            DownloadClientId = _download.DownloadClientId,
+            ReleaseId = _release.Id,
+            Status = DownloadStatus.Imported,
+            ImportRecoveryState = "{}",
+            CreatedAt = _time.GetUtcNow().UtcDateTime
+        };
+        _context.Add(imported);
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+        _context.ChangeTracker.Clear();
+        var retry = _job with
+        {
+            Parameters = new Dictionary<string, string> { ["downloadId"] = imported.Id.ToString("D") }
+        };
+
+        // Act
+        await _import.ExecuteAsync(retry).ConfigureAwait(false);
+
+        // Assert
+        var stored = await _downloads.GetByIdAsync(imported.Id).ConfigureAwait(false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stored!.ImportRecoveryState, Is.Null);
+            _jobs.Verify(jobs => jobs.ExecuteAsync(
+                It.Is<JobEnqueueRequest>(request => request.Parameters!["downloadId"] == _download.Id.ToString("D")),
+                It.IsAny<CancellationToken>()), Times.Once);
         }
     }
 
@@ -698,7 +742,7 @@ public sealed class DownloadCapacityRecoveryTests
 
     [TestCase(unchecked((int)0x80070070),
         "Waiting for destination capacity: file coordination reported insufficient space.")]
-    [TestCase(32, "Waiting for exclusive access to the import files.")]
+    [TestCase(unchecked((int)0x80070020), "Waiting for exclusive access to the import files.")]
     public async Task ExecuteAsync_RetainsOriginalDownload_WhenPathCoordinationFails(int code, string reason)
     {
         // Arrange
@@ -706,7 +750,7 @@ public sealed class DownloadCapacityRecoveryTests
             .Throws(new IOException("Synthetic path coordination failure.", code));
 
         // Act
-        Assert.CatchAsync<InvalidOperationException>(() => _import.ExecuteAsync(_job));
+        await _import.ExecuteAsync(_job).ConfigureAwait(false);
         var stored = await _downloads.GetByIdAsync(_download.Id).ConfigureAwait(false);
 
         // Assert
@@ -718,6 +762,26 @@ public sealed class DownloadCapacityRecoveryTests
             Assert.That(await _downloads.ListCleanupCandidatesAsync().ConfigureAwait(false), Is.Empty);
             _files.Verify(files => files.TransferToOwnedPathAsync(It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<ImportMode>(), It.IsAny<Func<string, Task>>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+    }
+
+    [Test]
+    public async Task ExecuteAsync_ReportsTheError_WhenAccessToTheLockDirectoryIsDenied()
+    {
+        // Arrange
+        _files.Setup(files => files.AcquireImportPaths(It.IsAny<IReadOnlyList<string>>()))
+            .Throws(new UnauthorizedAccessException("The lock directory is read-only."));
+
+        // Act
+        var error = Assert.ThrowsAsync<UnauthorizedAccessException>(() => _import.ExecuteAsync(_job));
+        var stored = await _downloads.GetByIdAsync(_download.Id).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error!.Message, Is.EqualTo("The lock directory is read-only."));
+            Assert.That(stored!.Status, Is.EqualTo(DownloadStatus.Faulted));
+            Assert.That(stored.FailureReason, Is.EqualTo(DownloadFailureReason.ImportFailed));
         }
     }
 
@@ -771,11 +835,15 @@ public sealed class DownloadCapacityRecoveryTests
         }
     }
 
-    [TestCase(false, 2, false)]
-    [TestCase(true, 2, true)]
-    [TestCase(false, 3, true)]
+    [TestCase(false, 2, false, DownloadStatus.Importing, null)]
+    [TestCase(true, 2, true, DownloadStatus.Failed, DownloadFailureReason.ImportFailed)]
+    [TestCase(false, 3, true, DownloadStatus.Failed, DownloadFailureReason.ImportFailed)]
     public async Task ExecuteAsync_RechecksRestoredReplacement_WhenRecoveryIsReloadedAfterInterruption(
-        bool unreadableBackup, long originalSize, bool remainsPending)
+        bool unreadableBackup,
+        long originalSize,
+        bool remainsPending,
+        DownloadStatus expectedStatus,
+        DownloadFailureReason? expectedFailure)
     {
         // Arrange
         var backup = $"{_destination}.magpie-replace-{_download.Id:N}.orig";
@@ -805,16 +873,17 @@ public sealed class DownloadCapacityRecoveryTests
 
         // Act
         _context.ChangeTracker.Clear();
-        await _import.ExecuteAsync(_job).ConfigureAwait(false);
+        Assert.That(() => _import.ExecuteAsync(_job),
+            remainsPending ? Throws.InstanceOf<InvalidOperationException>() : Throws.Nothing);
         var stored = await _downloads.GetByIdAsync(_download.Id).ConfigureAwait(false);
         var cleanup = await _downloads.ListCleanupCandidatesAsync().ConfigureAwait(false);
 
         // Assert
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(stored!.Status, Is.EqualTo(DownloadStatus.Importing));
+            Assert.That(stored!.Status, Is.EqualTo(expectedStatus));
             Assert.That(stored.ImportRecoveryState is not null, Is.EqualTo(remainsPending));
-            Assert.That(stored.FailureReason, Is.Null);
+            Assert.That(stored.FailureReason, Is.EqualTo(expectedFailure));
             Assert.That(cleanup, Is.Empty);
             Assert.That(await _context.MediaFiles.CountAsync().ConfigureAwait(false), Is.Zero);
             _files.Verify(files => files.DeleteFile(It.IsAny<string>()), Times.Never);
@@ -846,6 +915,39 @@ public sealed class DownloadCapacityRecoveryTests
             Assert.That(stored.StatusReason, Does.Contain("Required: 0 bytes. Available: 0 bytes."));
             Assert.That(stored.FailureReason, Is.Null);
             Assert.That(await _context.MediaFiles.CountAsync().ConfigureAwait(false), Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task ExecuteAsync_RecordsRecoveryFailure_WhenTheDiskFillsAndTheDestinationIsUnverified()
+    {
+        // Arrange
+        _release.Protocol = "usenet";
+        _files.Setup(files => files.GetStorageCapacity(It.IsAny<string>()))
+            .Returns(new StorageCapacity { VolumeId = "same-volume", AvailableBytes = 0 });
+        _files.Setup(files => files.GetFileIdentity(_destination)).Returns((string?)null);
+        _files.Setup(files => files.TransferToOwnedPathAsync(
+                "/downloads/film.mkv",
+                It.IsAny<string>(),
+                ImportMode.Move,
+                It.IsAny<Func<string, Task>>(),
+                It.IsAny<CancellationToken>()))
+            .Throws(new IOException("Disk full.", unchecked((int)0x80070070)));
+
+        // Act
+        Assert.CatchAsync<InvalidOperationException>(() => _import.ExecuteAsync(_job));
+        var stored = await _downloads.GetByIdAsync(_download.Id).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stored!.Status, Is.EqualTo(DownloadStatus.Failed));
+            Assert.That(
+                stored.StatusReason,
+                Does.StartWith("File recovery could not read the destination file identity."));
+            Assert.That(stored.ImportRecoveryState, Is.Not.Null);
+            Assert.That(await _downloads.ListCleanupCandidatesAsync().ConfigureAwait(false), Is.Empty);
+            _files.Verify(files => files.DeleteFile(It.IsAny<string>()), Times.Never);
         }
     }
 

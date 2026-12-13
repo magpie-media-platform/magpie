@@ -54,6 +54,7 @@ internal sealed class DownloadCleanupJob(
     }
 
     private static bool NeedsTransfer(Download attempt, IReadOnlyDictionary<string, string> settings) =>
+        attempt.ImportRecoveryState is not null ||
         !DownloadStatuses.Finished.Contains(attempt.Status) ||
         attempt is { Status: DownloadStatus.Imported, HeldByPolicy: true } && ShouldHonorClientHoldPolicy(settings);
 
@@ -163,7 +164,9 @@ internal sealed class DownloadCleanupJob(
 
             var attempts = await downloadRepository.ListTransferAttemptsAsync(candidate.DownloadId, cancellationToken)
                 .ConfigureAwait(false);
-            if (attempts.Any(attempt => NeedsTransfer(attempt, settings)))
+
+            if (!attempts.Any(attempt => attempt.Id == candidate.DownloadId) ||
+                attempts.Any(attempt => NeedsTransfer(attempt, settings)))
             {
                 continue;
             }
