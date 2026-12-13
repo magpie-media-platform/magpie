@@ -754,7 +754,13 @@ public sealed class DownloadImportItemJobTests
             """;
         _fileSystem.Setup(files => files.GetFileSize(It.IsAny<string>())).Returns(100);
         _fileSystem.Setup(files => files.GetFileIdentity("/downloads/new.mkv")).Returns("source-file");
-        _fileSystem.Setup(files => files.GetFileVersion("/library/new.mkv")).Returns("changed-version");
+        var destinationPath = Path.GetFullPath("/library/new.mkv");
+        var destinationVersion = "changed-version";
+        _fileSystem.Setup(files => files.GetFileVersion(
+                It.Is<string>(path => Path.GetFullPath(path) == destinationPath)))
+            .Returns(() => destinationVersion);
+        _fileSystem.Setup(files => files.Move(It.IsAny<string>(), destinationPath, It.IsAny<bool>()))
+            .Callback(() => destinationVersion = "owned-version");
         using var source = new MemoryStream(new byte[100]);
         using var destination = new MemoryStream(new byte[100]);
         _fileSystem.Setup(files => files.OpenRead("/downloads/new.mkv")).Returns(source);
