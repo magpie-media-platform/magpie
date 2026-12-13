@@ -470,6 +470,46 @@ public sealed class UserServiceTests
         }
     }
 
+    [TestCase(Role.Admin, false, 0)]
+    [TestCase(Role.Manager, true, 1)]
+    public async Task SetRoleAsync_EnforcesLastAdministratorProtection_WhenChangingToViewer(
+        Role currentRole,
+        bool expected,
+        int writes)
+    {
+        // Arrange
+        var userId = new Guid("22222222-2222-2222-2222-222222222222");
+        _users.Setup(repository => repository.GetByIdAsync(userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new User
+            {
+                Id = userId,
+                Username = "target",
+                ProviderType = "ldap",
+                Enabled = true,
+                Role = currentRole
+            });
+        _users.Setup(repository => repository.PatchAsync(
+            It.Is<UserPatch>(patch => patch.Id == userId && patch.Role!.Value == Role.Viewer && patch.Enabled == null),
+            CallerUserId,
+            It.IsAny<CancellationToken>())).ReturnsAsync(true);
+
+        // Act
+        var changed = await _subject.SetRoleAsync(userId, Role.Viewer, CallerUserId).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(changed, Is.EqualTo(expected));
+            _users.Verify(repository => repository.PatchAsync(
+                It.IsAny<UserPatch>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<CancellationToken>()), Times.Exactly(writes));
+            _refreshTokens.Verify(
+                repository => repository.DeleteByUserAsync(userId, It.IsAny<CancellationToken>()),
+                Times.Exactly(writes));
+        }
+    }
+
     [Test]
     public async Task PatchAsync_RevokesTheSessionsOfTheUser_WhenTheRoleChanges()
     {

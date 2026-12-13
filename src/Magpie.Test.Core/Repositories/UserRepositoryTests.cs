@@ -7,6 +7,7 @@ using Magpie.Abstractions.Jobs;
 using Magpie.Abstractions.Repositories;
 using Magpie.Core;
 using Magpie.Core.Repositories;
+using Magpie.Core.Security;
 using Magpie.Data;
 using Magpie.Models;
 using Magpie.Models.Arguments;
@@ -1365,5 +1366,87 @@ public sealed class UserRepositoryTests
 
         // Assert
         Assert.That(page.Items.Select(item => item.Username), Is.EqualTo(["Alpha", "Zulu"]));
+    }
+
+    [Test]
+    public async Task CreateExternalAsync_StoresOneAccountAndAuditEntry_WhenRegistrationIsRepeated()
+    {
+        // Arrange
+        var service = new UserService(
+            _subject,
+            Mock.Of<IRefreshTokenRepository>(),
+            Mock.Of<Magpie.Abstractions.Security.IPasswordHasher>(),
+            new DefaultPasswordPolicy(),
+            new TransactionManager(_context, NullLogger<TransactionManager>.Instance),
+            TimeProvider.System);
+        var create = new ExternalUserCreate
+        {
+            ExtensionId = new Guid("42481c61-ea02-4b58-a854-c5d4f28db010"),
+            ProviderType = "ldap",
+            ExternalId = "stable-directory-identity",
+            Username = "external-user",
+            Role = Role.Requester
+        };
+
+        // Act
+        var first = await service.CreateExternalAsync(create).ConfigureAwait(false);
+        _context.ChangeTracker.Clear();
+        var repeated = await service.CreateExternalAsync(create with
+        {
+            Username = "renamed-directory-user",
+            Role = Role.Admin
+        }).ConfigureAwait(false);
+        var count = await _context.Users.CountAsync(user => user.ProviderType == "ldap").ConfigureAwait(false);
+        var auditCount = await _context.AuditRecords.CountAsync(record =>
+            record.EntityType == nameof(User) && record.Operation == "Create" &&
+            record.EntityId == first!.Id.ToString()).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(count, Is.EqualTo(1));
+            Assert.That(auditCount, Is.EqualTo(1));
+            Assert.That(repeated!.Id, Is.EqualTo(first!.Id));
+            Assert.That(repeated.Username, Is.EqualTo("external-user"));
+            Assert.That(repeated.Role, Is.EqualTo(Role.Requester));
+            Assert.That(repeated.PasswordHash, Is.Null);
+            Assert.That(repeated.PasswordSalt, Is.Null);
+        }
+    }
+
+    [Test]
+    public async Task RecordSignInAsync_StoresSignInTimeAndClearsFailures_WhenLockoutHasExpired()
+    {
+        // Arrange
+        var service = new UserService(
+            _subject,
+            Mock.Of<IRefreshTokenRepository>(),
+            Mock.Of<Magpie.Abstractions.Security.IPasswordHasher>(),
+            new DefaultPasswordPolicy(),
+            new TransactionManager(_context, NullLogger<TransactionManager>.Instance),
+            TimeProvider.System);
+        var created = await _subject.CreateAsync(new User
+        {
+            Username = "SignInBookkeepingUser",
+            ProviderType = "openid-connect",
+            Enabled = true,
+            Role = Role.Viewer,
+            FailedLoginAttempts = 3,
+            LockedUntil = new DateTime(2026, 9, 8, 11, 0, 0, DateTimeKind.Utc)
+        }, _adminUserId).ConfigureAwait(false);
+
+        // Act
+        await service.RecordSignInAsync(created.Id).ConfigureAwait(false);
+        var stored = await _context.Users.AsNoTracking()
+            .SingleAsync(user => user.Id == created.Id)
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stored.FailedLoginAttempts, Is.Zero);
+            Assert.That(stored.LockedUntil, Is.Null);
+            Assert.That(stored.LastLoginAt, Is.EqualTo(new DateTime(2026, 9, 8, 12, 0, 0, DateTimeKind.Utc)));
+        }
     }
 }

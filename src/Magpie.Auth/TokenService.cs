@@ -9,11 +9,11 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-using Magpie.Abstractions.Auth;
 using Magpie.Abstractions.Repositories;
 using Magpie.Models.Data;
 using Magpie.Models.Security;
 using Magpie.Sdk.Security;
+using Magpie.Sdk.Services;
 
 using Microsoft.IdentityModel.Tokens;
 

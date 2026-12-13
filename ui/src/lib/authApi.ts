@@ -85,14 +85,39 @@ export function decodeJwtUser(token: string): JwtUser | null {
     }
 }
 
-export async function login(username: string, password: string): Promise<JwtUser> {
+export interface ExternalSignIn {
+    name: string;
+
+    path: string;
+}
+
+export function listExternalSignIns(): Promise<ExternalSignIn[]> {
+    return apiFetch<ExternalSignIn[]>('/auth/sign-ins', { method: 'GET', skipAuth: true });
+}
+
+export function getExternalSignInUrl(signIn: ExternalSignIn, returnUrl: string): string {
+    // The provider callback and the final /login redirect use the public UI origin.
+    const url = new URL(signIn.path, window.location.origin);
+    url.searchParams.set('returnUrl', returnUrl);
+    return url.href;
+}
+
+export function login(username: string, password: string): Promise<JwtUser> {
+    return startSession('/auth/login', { username, password });
+}
+
+export function completeExternalSignIn(): Promise<JwtUser> {
+    return startSession('/auth/refresh');
+}
+
+async function startSession(path: string, body?: LoginRequest): Promise<JwtUser> {
     clearAuthStorage();
     const generation = sessionGeneration();
     return withAuthSessionLock(authScope(), async (signal) => {
         if (sessionGeneration() !== generation) throw new ApiError(409, 'The session changed.');
-        const response = await apiFetch<AuthTokenResponse>('/auth/login', {
+        const response = await apiFetch<AuthTokenResponse>(path, {
             method: 'POST',
-            body: { username, password } satisfies LoginRequest,
+            body,
             skipAuth: true,
             signal,
         });

@@ -13,6 +13,7 @@ import {
 } from './types';
 import {
     login as apiLogin,
+    completeExternalSignIn as apiCompleteExternalSignIn,
     logout as apiLogout,
     refreshAccessToken,
     getCurrentUserFromToken,
@@ -40,6 +41,8 @@ export interface AuthContextValue extends AuthState {
     signOut: () => Promise<void>;
 
     login: (username: string, password: string) => Promise<void>;
+
+    completeExternalSignIn: () => Promise<void>;
 }
 
 const defaultContextValue: AuthContextValue = {
@@ -53,6 +56,7 @@ const defaultContextValue: AuthContextValue = {
     retryPermissions: () => {},
     signOut: async () => {},
     login: async () => {},
+    completeExternalSignIn: async () => {},
 };
 
 export const AuthContext = createContext<AuthContextValue>(defaultContextValue);
@@ -402,11 +406,11 @@ export function AuthProvider({
         await apiLogout();
     }, [clearSessionCache]);
 
-    const login = useCallback(
-        async (username: string, password: string) => {
+    const startSession = useCallback(
+        async (start: () => Promise<User>) => {
             sessionGenerationRef.current += 1;
             const generation = sessionGenerationRef.current;
-            const jwtUser = await apiLogin(username, password);
+            const jwtUser = await start();
             if (generation !== sessionGenerationRef.current) return;
             const replacesSession = user !== null || cacheSessionRef.current.userId !== undefined;
             cacheSessionRef.current = { generation: sessionGeneration(), userId: jwtUser.id };
@@ -417,6 +421,13 @@ export function AuthProvider({
         },
         [clearSessionCache, restartAnonymousQueries, user],
     );
+
+    const login = useCallback(
+        (username: string, password: string) => startSession(() => apiLogin(username, password)),
+        [startSession],
+    );
+
+    const completeExternalSignIn = useCallback(() => startSession(apiCompleteExternalSignIn), [startSession]);
 
     const contextValue = useMemo<AuthContextValue>(
         () => ({
@@ -430,6 +441,7 @@ export function AuthProvider({
             retryPermissions,
             signOut,
             login,
+            completeExternalSignIn,
         }),
         [
             isLoading,
@@ -442,6 +454,7 @@ export function AuthProvider({
             retryPermissions,
             signOut,
             login,
+            completeExternalSignIn,
         ],
     );
 

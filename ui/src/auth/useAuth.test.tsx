@@ -19,6 +19,7 @@ const mockContextValue: AuthContextValue = {
     retryPermissions: () => {},
     signOut: async () => {},
     login: async () => {},
+    completeExternalSignIn: async () => {},
 };
 
 describe('useAuth', () => {

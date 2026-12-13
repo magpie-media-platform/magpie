@@ -40,6 +40,7 @@ const authedAuthValue: AuthContextValue = {
     retryPermissions: () => {},
     signOut: async () => {},
     login: async () => {},
+    completeExternalSignIn: async () => {},
 };
 
 function createAuthedWrapper() {

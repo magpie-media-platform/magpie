@@ -113,7 +113,6 @@ public class AccountLockoutTests
         }
 
         _userRepository.Verify(r => r.ResetLockoutAsync(user.Id, null, It.IsAny<CancellationToken>()), Times.Once);
-        _userRepository.Verify(r => r.ClearFailedLoginsAsync(user.Id, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Test]
@@ -256,36 +255,6 @@ public class AccountLockoutTests
                 new DateTime(2026, 9, 9, 12, 5, 0, DateTimeKind.Utc),
                 It.IsAny<CancellationToken>()),
             Times.Exactly(3));
-    }
-
-    [Test]
-    public async Task VerifyCredentials_ClearsFailureCounter_WhenSuccess()
-    {
-        // Arrange
-        var user = new User
-        {
-            Id = Guid.NewGuid(),
-            Username = "alice",
-            ProviderType = "local",
-            Enabled = true,
-            Role = Role.Viewer,
-            PasswordHash = "hash",
-            PasswordSalt = "salt",
-            FailedLoginAttempts = 2,
-            CreatedAt = DateTime.UtcNow
-        };
-        _userService.Setup(s => s.GetAuthenticationUserAsync("alice", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(user);
-        _userService
-            .Setup(s => s.VerifyPasswordAsync(user, "good-password", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-
-        // Act
-        var result = await _subject.VerifyCredentialsAsync("alice", "good-password").ConfigureAwait(false);
-
-        // Assert
-        Assert.That(result, Is.Not.Null);
-        _userRepository.Verify(r => r.ClearFailedLoginsAsync(user.Id, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Test]

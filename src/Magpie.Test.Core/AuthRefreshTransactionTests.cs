@@ -3,7 +3,6 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Magpie.Abstractions;
-using Magpie.Abstractions.Auth;
 using Magpie.Abstractions.Repositories;
 using Magpie.Abstractions.Security;
 using Magpie.Core;
@@ -93,6 +92,7 @@ public sealed class AuthRefreshTransactionTests
         services.RemoveAll<ICredentialAuthenticationProvider>();
         services.AddSingleton(_tokens.Object);
         services.AddSingleton(users.Object);
+        services.AddSingleton(Mock.Of<IUserRepository>());
         services.AddSingleton(Mock.Of<IEventBus>());
         services.AddSingleton<ITransactionManager>(transactions);
         services.AddSingleton<IRefreshTokenRepository>(repository);

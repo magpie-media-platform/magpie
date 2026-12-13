@@ -243,13 +243,25 @@ public class MagpieAuthHandlerTests
             Times.Never);
     }
 
-    [Test]
-    public async Task AuthenticateAsync_ReturnsSuccess_WhenProviderSucceedsAndUserEnabled()
+    [TestCase(null, true)]
+    [TestCase("Viewer", true)]
+    [TestCase("manager", true)]
+    [TestCase("Viewer,Manager", true)]
+    [TestCase("Viewer,Admin", false)]
+    [TestCase("Admin", false)]
+    public async Task AuthenticateAsync_ChecksTheCurrentRole_WhenProviderAuthenticatesAnEnabledUser(
+        string? role,
+        bool succeeds)
     {
         // Arrange
         var userId = Guid.NewGuid();
         var claims = new[] { new Claim(ClaimTypes.NameIdentifier, userId.ToString()) };
         var identity = new ClaimsIdentity(claims, MagpieAuthenticationHandler.SchemeName);
+        foreach (var claim in role?.Split(',') ?? [])
+        {
+            identity.AddClaim(new Claim(ClaimTypes.Role, claim));
+        }
+
         var principal = new ClaimsPrincipal(identity);
 
         var user = new User
@@ -259,7 +271,7 @@ public class MagpieAuthHandlerTests
             Email = "test@example.com",
             ProviderType = "local",
             Enabled = true,
-            Role = Role.Viewer,
+            Role = Role.Manager,
             CreatedAt = DateTime.UtcNow
         };
 
@@ -275,7 +287,7 @@ public class MagpieAuthHandlerTests
         var result = await _subject.AuthenticateAsync().ConfigureAwait(false);
 
         // Assert
-        Assert.That(result, Has.Property(nameof(result.Succeeded)).True);
+        Assert.That(result.Succeeded, Is.EqualTo(succeeds));
     }
 
     [Test]

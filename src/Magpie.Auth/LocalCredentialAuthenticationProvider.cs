@@ -100,7 +100,6 @@ internal sealed class LocalCredentialAuthenticationProvider(
             return null;
         }
 
-        await userRepository.ClearFailedLoginsAsync(user.Id, cancellationToken).ConfigureAwait(false);
         return user;
     }
 

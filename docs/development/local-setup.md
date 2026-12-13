@@ -2,7 +2,7 @@
 
 [Documentation](../README.md) / [Development](README.md)
 
-A local development instance is two processes: the [Magpie host](architecture.md) and the Vite UI server. The browser loads the UI from Vite, and the UI calls the host's API directly at the `VITE_API_URL` address `http://localhost:5000/api` set in `ui/.env.development`. UI changes reload while the host keeps its test data. For extension-only work you do not need this setup, only the .NET SDK and a compatible test host. See [Creating an extension](extensions.md).
+Run the [Magpie host](architecture.md) and the Vite UI server in separate processes. The UI sends API requests to `/api` on the Vite server. Vite forwards the requests to `http://localhost:5000` and keeps the public host and port so that sign-in, session refresh and streaming use the same cookies. UI changes reload while the host keeps its test data. For extension-only work you need only the .NET SDK and a compatible test host. See [Creating an extension](extensions.md).
 
 A development host changes stored settings and runs [background jobs](../administration/jobs-and-automation.md#jobs-and-executions), so it needs its own data and extension directories, plus disposable media paths and test accounts for downloads or imports.
 
@@ -25,13 +25,12 @@ Set the environment, then start the host from the repository root:
 ```powershell
 $env:ASPNETCORE_ENVIRONMENT = "Development"
 $env:ASPNETCORE_URLS = "http://localhost:5000"
-$env:Magpie__AllowedOrigins__0 = "http://localhost:5173"
 $env:Magpie__Data__Path = Join-Path $PWD ".local-data"
 $env:Magpie__Extensions__Path = Join-Path $PWD ".local-extensions"
 dotnet run --project src/Magpie.App -- run
 ```
 
-The UI calls the host from another origin, which the host only allows for origins in `Magpie:AllowedOrigins`. The data directory holds the database and data-protection keys, and the extension directory holds installed packages. Do not commit either. Without other configuration the host uses [SQLite](../administration/databases.md). Initial setup writes the database choice to `config/appsettings.json` under the host's working directory, so returning to this instance needs the same environment and working directory. If the host opens an unexpected database or directory, check the [configuration sources](../administration/configuration.md).
+The data directory holds the database and data-protection keys, and the extension directory holds installed packages. Do not commit either. Without other configuration the host uses [SQLite](../administration/databases.md). Initial setup writes the database choice to `config/appsettings.json` under the host's working directory, so returning to this instance needs the same environment and working directory. If the host opens an unexpected database or directory, check the [configuration sources](../administration/configuration.md).
 
 To check that the host is ready, run this in a second terminal:
 
@@ -50,12 +49,11 @@ cd ui
 pnpm run dev
 ```
 
-Open the URL Vite prints, normally `http://localhost:5173`, and complete the [initial setup](../quick-start.md#completing-setup). To try acquisition, continue with [Downloading the first movie](../installation/first-download.md), using paths on this computer. A CORS error in the browser means `Magpie:AllowedOrigins` does not contain the Vite address.
+Open the URL Vite prints, normally `http://localhost:5173`, and complete the [initial setup](../quick-start.md#completing-setup). To try acquisition, continue with [Downloading the first movie](../installation/first-download.md), using paths on this computer.
 
-If the host uses another address, set both UI targets before starting Vite:
+If the host uses a different address, set the proxy target before you start Vite.
 
 ```powershell
-$env:VITE_API_URL = "http://localhost:5001/api"
 $env:VITE_API_PROXY_TARGET = "http://localhost:5001"
 pnpm run dev
 ```

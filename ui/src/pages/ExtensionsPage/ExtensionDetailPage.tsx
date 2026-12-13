@@ -196,7 +196,7 @@ export function ExtensionDetailPage() {
 
                 <OverviewSection extension={extension} />
 
-                <ExtensionSettingsSection extensionId={extension.id} />
+                <ExtensionSettingsSection extensionId={extension.id} assemblyName={extension.assemblyName} />
 
                 <ManagementSection extension={extension} hasUpdate={updateInfo?.hasUpdate ?? false} actions={actions} />
 

@@ -29,6 +29,7 @@ using Magpie.Sdk.Caching;
 using Magpie.Sdk.Content;
 using Magpie.Sdk.Integrations;
 using Magpie.Sdk.Jobs;
+using Magpie.Sdk.Security;
 using Magpie.Sdk.Services;
 
 using Microsoft.Data.Sqlite;
@@ -124,6 +125,7 @@ public sealed class SettingsServiceConcurrencyTests
             .AddScoped<ITransactionManager, TransactionManager>()
             .AddScoped<IExtensionRepository, ExtensionRepository>()
             .AddScoped<ISettingsRepository, SettingsRepository>()
+            .AddSingleton(Mock.Of<IDataProtectionProvider>())
             .AddScoped<ISettingsService, SettingsService>()
             .BuildServiceProvider();
         _scope = _services.CreateAsyncScope();

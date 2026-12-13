@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { GearSixIcon, FloppyDiskIcon, PlugsConnectedIcon } from '@phosphor-icons/react';
 
 import { ExternalChangeConflictWarning, StaleSaveConfirmationDialog } from '@/components/ui/ExternalChangeConflict';
 import { getErrorMessage } from '@/lib/errors';
 import { Button } from '@/components/ui/Button';
+import { Slot } from '@/components/ui/Slot';
+import { ExtensionContext } from '@/extensions/ExtensionProvider';
+import { useExtensions } from '@/extensions/useExtensions';
 import { IntegrationSettingsForm } from '@/components/integrations/IntegrationSettingsForm/IntegrationSettingsForm';
 import { useToast } from '@/components/ui/Toast';
 import {
@@ -14,13 +17,15 @@ import {
     type ApiSettingsGroup,
 } from '@/hooks/useSettings';
 import { omitUnchangedSecretSettings, type IntegrationSettingDefinition } from '@/hooks/useProviderSchema';
-import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
+import { useReportedUnsavedChangesGuard, useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 
 interface ExtensionSettingsSectionProps {
     extensionId: string;
+
+    assemblyName: string;
 }
 
-export function ExtensionSettingsSection({ extensionId }: ExtensionSettingsSectionProps): ReactNode {
+export function ExtensionSettingsSection({ extensionId, assemblyName }: ExtensionSettingsSectionProps): ReactNode {
     const { groups, dataUpdatedAt, isLoading, error } = useExtensionSettingsGroups(extensionId);
 
     const configurable = useMemo(
@@ -46,9 +51,10 @@ export function ExtensionSettingsSection({ extensionId }: ExtensionSettingsSecti
                 <p className="extension-detail__section-note">This extension has no configurable settings.</p>
             ) : null}
             {configurable.map((group) => (
-                <ExtensionSettingsGroupForm
+                <ExtensionSettingsGroup
                     key={`${extensionId}:${group.name}`}
                     extensionId={extensionId}
+                    assemblyName={assemblyName}
                     group={group}
                     serverVersion={dataUpdatedAt}
                 />
@@ -59,10 +65,63 @@ export function ExtensionSettingsSection({ extensionId }: ExtensionSettingsSecti
 
 ExtensionSettingsSection.displayName = 'ExtensionSettingsSection';
 
+interface ExtensionSettingsGroupProps {
+    extensionId: string;
+    assemblyName: string;
+    group: ApiSettingsGroup;
+    serverVersion: number;
+}
+
+function ExtensionSettingsGroup({
+    extensionId,
+    assemblyName,
+    group,
+    serverVersion,
+}: ExtensionSettingsGroupProps): ReactNode {
+    const slot = `extension.settings.${assemblyName}.${group.name}`;
+    const { getExtensionsForSlot, isError } = useExtensions();
+    const manifestLoaded = useContext(ExtensionContext).state.manifest !== null;
+
+    // The loader keeps the manifest when an asset fails, so it tells whether this group has its own editor.
+    // A replacement editor can store values differently, so the general form is never editable in its place.
+    const replaced = getExtensionsForSlot(slot).some((extension) => extension.modifier === 'Replace');
+    const containerRef = useRef<HTMLDivElement>(null);
+    useReportedUnsavedChangesGuard(containerRef, slot);
+    return (
+        <div ref={containerRef} className="extension-detail__settings-slot">
+            <Slot slot={slot}>
+                {replaced ? (
+                    <p className="extension-detail__section-note" role="status">
+                        {isError ? 'The settings editor did not load.' : 'Loading settings editor...'}
+                    </p>
+                ) : (
+                    <>
+                        {isError && !manifestLoaded ? (
+                            <p
+                                className="extension-detail__section-note extension-detail__section-note--error"
+                                role="alert"
+                            >
+                                Extension declarations did not load, so these settings are read-only.
+                            </p>
+                        ) : null}
+                        <ExtensionSettingsGroupForm
+                            extensionId={extensionId}
+                            group={group}
+                            serverVersion={serverVersion}
+                            editable={manifestLoaded}
+                        />
+                    </>
+                )}
+            </Slot>
+        </div>
+    );
+}
+
 interface ExtensionSettingsGroupFormProps {
     extensionId: string;
     group: ApiSettingsGroup;
     serverVersion: number;
+    editable: boolean;
 }
 
 function buildInitialValues(group: ApiSettingsGroup, schema: IntegrationSettingDefinition[]): Record<string, string> {
@@ -120,7 +179,12 @@ function secretStatesEqual(
     return [...keys].every((key) => leftStates[key]?.isSet === rightStates[key]?.isSet);
 }
 
-function ExtensionSettingsGroupForm({ extensionId, group, serverVersion }: ExtensionSettingsGroupFormProps): ReactNode {
+function ExtensionSettingsGroupForm({
+    extensionId,
+    group,
+    serverVersion,
+    editable,
+}: ExtensionSettingsGroupFormProps): ReactNode {
     const { toast } = useToast();
     const schema = useMemo(() => group.schema ?? [], [group.schema]);
     const secretsConfigured = useMemo(() => {
@@ -267,7 +331,7 @@ function ExtensionSettingsGroupForm({ extensionId, group, serverVersion }: Exten
                 secretsConfigured={secretsConfigured}
                 extensionId={extensionId}
                 idPrefix={`ext-setting-${group.name}`}
-                disabled={update.isUpdating}
+                disabled={!editable || update.isUpdating}
             />
             <div className="extension-detail__settings-actions">
                 <Button
@@ -276,7 +340,7 @@ function ExtensionSettingsGroupForm({ extensionId, group, serverVersion }: Exten
                     size="md"
                     onClick={handleSave}
                     loading={update.isUpdating}
-                    disabled={!isDirty}
+                    disabled={!editable || !isDirty}
                     data-action="save-settings"
                 >
                     <FloppyDiskIcon weight="bold" aria-hidden="true" />
@@ -289,6 +353,7 @@ function ExtensionSettingsGroupForm({ extensionId, group, serverVersion }: Exten
                         size="md"
                         onClick={handleTest}
                         loading={connectionTest.isTesting}
+                        disabled={!editable}
                         data-action="test-connection"
                     >
                         <PlugsConnectedIcon weight="bold" aria-hidden="true" />

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 using Magpie.Models.Enums;
 
@@ -38,6 +39,12 @@ public sealed record SettingSchemaDefinition
     /// Whether the setting holds a secret value.
     /// </summary>
     public bool Secret { get; set; }
+
+    /// <summary>
+    /// Whether the stored secret is encrypted.
+    /// </summary>
+    [JsonIgnore]
+    public bool ProtectAtRest { get; set; }
 
     /// <summary>
     /// The value that applies when the user gives none.

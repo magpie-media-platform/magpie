@@ -2,9 +2,9 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-using Magpie.Abstractions.Auth;
 using Magpie.Sdk.Api;
 using Magpie.Sdk.Auth;
+using Magpie.Sdk.Services;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Primitives;

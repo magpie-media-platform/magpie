@@ -5,6 +5,7 @@ using System.Security.Claims;
 using System.Text.Encodings.Web;
 using System.Threading.Tasks;
 
+using Magpie.Sdk.Api;
 using Magpie.Sdk.Auth;
 using Magpie.Sdk.Services;
 
@@ -120,6 +121,6 @@ internal sealed class MagpieAuthenticationHandler(
         var user = await userService.GetAuthenticationUserAsync(userId, Context.RequestAborted)
             .ConfigureAwait(false);
 
-        return user is { Enabled: true };
+        return user is { Enabled: true } && AuthenticatedUser.HighestRole(principal) <= user.Role;
     }
 }

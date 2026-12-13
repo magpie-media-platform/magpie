@@ -16,6 +16,10 @@ A content type defines how a kind of media is organized and which files it accep
 
 These connect Magpie to [services](administration/storage-and-services.md#service-roles). See [Cardigann](../src/Magpie.Extensions.Cardigann/README.md) for indexers, [qBittorrent](../src/Magpie.Extensions.Qbittorrent/README.md) for downloads, [Jellyfin](../src/Magpie.Extensions.Jellyfin/README.md), [Plex](../src/Magpie.Extensions.Plex/README.md), and [Emby](../src/Magpie.Extensions.Emby/README.md) for media servers, and [MediaInfo (FFprobe)](../src/Magpie.Extensions.MediaInfo.FFProbe/README.md) for reading file details.
 
+## Sign-in
+
+[OpenID Connect](../src/Magpie.Extensions.OpenIdConnect/README.md) lets people sign in through an identity provider, such as Authelia. [LDAP](../src/Magpie.Extensions.Ldap/README.md) lets them sign in with their account from a directory, such as Active Directory.
+
 To write your own, see the [developer guide](development/README.md#extensions).
 
 ---

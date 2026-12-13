@@ -109,6 +109,7 @@ An optional contract is implemented on the same object as its base contract, whi
 | --- | --- | --- |
 | [IAuthenticationProvider](../../src/Magpie.Sdk/Auth/IAuthenticationProvider.cs) | `Magpie.Sdk.Auth` | Tries request credentials and issues challenges. See [authentication](../development/components/authentication.md). |
 | [ICredentialAuthenticationProvider](../../src/Magpie.Sdk/Auth/ICredentialAuthenticationProvider.cs) | `Magpie.Sdk.Auth` | Verifies login credentials. Register it as `ICredentialAuthenticationProvider`. |
+| [IExternalSignInProvider](../../src/Magpie.Sdk/Auth/IExternalSignInProvider.cs) | `Magpie.Sdk.Auth` | Lists the sign-in buttons for the login page. See [authentication](../development/components/authentication.md#signing-in-on-another-site). |
 | [INotificationProvider](../../src/Magpie.Sdk/Notifications/INotificationProvider.cs) | `Magpie.Sdk.Notifications` | `SendAsync` delivers an event for a rule. See [notifications](../development/components/notifications.md). |
 | [IJob](../../src/Magpie.Sdk/Jobs/IJob.cs) | `Magpie.Sdk.Jobs` | Runs a registered job with a `JobContext`. Register it with `RegisterJob<T>(JobSpec)`. See [jobs](../development/components/jobs.md). |
 | [IDiagnosticCheck](../../src/Magpie.Sdk/Diagnostics/IDiagnosticCheck.cs), [IDiagnosticRepair](../../src/Magpie.Sdk/Diagnostics/IDiagnosticRepair.cs) | `Magpie.Sdk.Diagnostics` | Observe conditions and make requested corrections. See [diagnostic contracts](diagnostics.md). |
@@ -160,6 +161,7 @@ Components can call these interfaces to use existing host behavior. They are not
 | Acquisition and import | `IReleaseSearchService`, `IDownloadService`, `ILibraryImportService` |
 | Configured integrations and storage | `IIndexerService`, `IDownloadClientService`, `IMediaServerService`, `IRootFolderService`, `IRemotePathMappingService`, `IQualityService` |
 | Application configuration and state | `ISettingsService`, `IUserService`, `IExtensionService`, `IDiagnosticsService`, `IMagpieSystem` |
+| Sessions | `ITokenService` |
 | Jobs and progress | `IJobManager`, `IProgressReporter` |
 | Events | `IEventBus`, `IEventListener` |
 | Shared facilities | `IFileSystem`, `ICacheFactory`, logging, HTTP clients, and `TimeProvider` |

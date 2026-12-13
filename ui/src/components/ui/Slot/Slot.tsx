@@ -148,21 +148,16 @@ export function Slot({ slot, children, className, entityId, entityType, context 
 
     const classes = ['slot', className].filter(Boolean).join(' ');
 
-    if (isError || isLoading || !isReady) {
-        return (
-            <div className={classes} data-slot={slot} data-slot-state={isError ? 'error' : 'loading'}>
-                {children}
-            </div>
-        );
-    }
+    const ready = isReady && !isError && !isLoading;
+    const defaultContent =
+        ready && replace && replace.tagName === definedTagName ? renderExtension(replace, 0) : children;
 
-    const defaultContent = replace && replace.tagName === definedTagName ? renderExtension(replace, 0) : children;
-
+    // One element structure for every state keeps the default content mounted when the loader recovers.
     return (
-        <div className={classes} data-slot={slot} data-slot-state="ready">
-            {before.map(renderExtension)}
+        <div className={classes} data-slot={slot} data-slot-state={ready ? 'ready' : isError ? 'error' : 'loading'}>
+            {ready ? before.map(renderExtension) : null}
             {defaultContent}
-            {after.map(renderExtension)}
+            {ready ? after.map(renderExtension) : null}
         </div>
     );
 }

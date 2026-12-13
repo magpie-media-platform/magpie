@@ -1,6 +1,6 @@
 using System;
 
-namespace Magpie.Abstractions.Auth;
+namespace Magpie.Models.Security;
 
 /// <summary>
 /// An access token and its refresh-session identifier.

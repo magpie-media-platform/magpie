@@ -5,7 +5,6 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Magpie.Abstractions;
-using Magpie.Abstractions.Auth;
 using Magpie.Abstractions.Repositories;
 using Magpie.Abstractions.Security;
 using Magpie.Core;
@@ -95,6 +94,7 @@ public sealed class AuthRenewalRecoveryTests
         services.AddMagpieAuth(new ConfigurationBuilder().Build());
         services.RemoveAll<ICredentialAuthenticationProvider>();
         services.AddSingleton(users.Object);
+        services.AddSingleton(Mock.Of<IUserRepository>());
         services.AddSingleton(keys.Object);
         services.AddSingleton(_protector.Object);
         services.AddSingleton(Mock.Of<IEventBus>());

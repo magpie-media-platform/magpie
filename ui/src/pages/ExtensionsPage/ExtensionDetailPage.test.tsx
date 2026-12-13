@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 
 import { ToastList, ToastProvider, ToastStateProvider, ToastViewport } from '@/components/ui/Toast';
 import { RestartRequiredProvider } from '@/components/ui/RestartRequiredBanner';
+import { ExtensionContext, type ExtensionContextValue } from '@/extensions/ExtensionProvider';
 import * as extensionHooks from '@/hooks/useExtensionManagement';
 import type { ApiExtension } from '@/hooks/useExtensionManagement';
 
@@ -190,6 +191,19 @@ const mockAllExtensions = [
     mockDisabledManagedExtension,
 ];
 
+const READY_EXTENSION_CONTEXT: ExtensionContextValue = {
+    state: { state: 'ready', error: null, manifest: { assets: [], extensions: [] } },
+    retriesExhausted: false,
+    context: {
+        apiBaseUrl: '/api',
+        userId: 'user-1',
+        username: 'admin',
+        role: 'Admin',
+    },
+    getExtensionsForSlot: () => [],
+    retry: () => Promise.resolve(),
+};
+
 function toExtensionListItems(extensions: ApiExtension[]) {
     return extensions.map((extension) => ({ extension, updateInfo: null }));
 }
@@ -208,17 +222,19 @@ function createWrapper(initialPath: string = '/admin/extensions/ext-downloadclie
         return (
             <QueryClientProvider client={client}>
                 <MemoryRouter initialEntries={[initialPath]}>
-                    <RestartRequiredProvider>
-                        <ToastProvider>
-                            <ToastStateProvider>
-                                <Routes>
-                                    <Route path="/admin/extensions/:extensionId" element={children} />
-                                </Routes>
-                                <ToastList />
-                                <ToastViewport />
-                            </ToastStateProvider>
-                        </ToastProvider>
-                    </RestartRequiredProvider>
+                    <ExtensionContext.Provider value={READY_EXTENSION_CONTEXT}>
+                        <RestartRequiredProvider>
+                            <ToastProvider>
+                                <ToastStateProvider>
+                                    <Routes>
+                                        <Route path="/admin/extensions/:extensionId" element={children} />
+                                    </Routes>
+                                    <ToastList />
+                                    <ToastViewport />
+                                </ToastStateProvider>
+                            </ToastProvider>
+                        </RestartRequiredProvider>
+                    </ExtensionContext.Provider>
                 </MemoryRouter>
             </QueryClientProvider>
         );

@@ -34,7 +34,6 @@ internal sealed class SetupService(
     ILogger<SetupService> logger) : ISetupService
 {
     private static readonly string[] SupportedDatabaseProviders = ["sqlite", "postgresql", "sqlserver"];
-    private static readonly Guid SystemUserId = new("11111111-1111-1111-1111-111111111111");
     private const string SetupGroup = "setup";
     private const string CompleteKey = "complete";
 
@@ -158,7 +157,7 @@ internal sealed class SetupService(
         return await transactionManager.ExecuteWithTransactionAsync(
             async token =>
             {
-                await users.LockAuthorizationAsync(SystemUserId, token).ConfigureAwait(false);
+                await users.LockAuthorizationAsync(Security.UserService.SystemUserId, token).ConfigureAwait(false);
 
                 if (await HasLocalAdministratorAsync(token).ConfigureAwait(false))
                 {
@@ -179,7 +178,7 @@ internal sealed class SetupService(
 
                 return await userService.CreateAsync(
                     new() { Username = normalizedUsername, Password = password, Role = Role.Admin },
-                    SystemUserId,
+                    Security.UserService.SystemUserId,
                     token).ConfigureAwait(false) ?? throw new MagpieException("The username is unavailable.");
             },
             cancellationToken).ConfigureAwait(false);
@@ -205,7 +204,7 @@ internal sealed class SetupService(
         await settingsService.PatchSystemGroupAsync(
             SetupGroup,
             new SettingsGroupPatch { Name = SetupGroup, Settings = settings },
-            SystemUserId,
+            Security.UserService.SystemUserId,
             cancellationToken).ConfigureAwait(false);
     }
 

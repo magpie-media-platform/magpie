@@ -5,13 +5,13 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 
-using Magpie.Abstractions.Auth;
 using Magpie.Abstractions.Repositories;
 using Magpie.Abstractions.Security;
 using Magpie.Auth;
 using Magpie.Models.Data;
 using Magpie.Models.Enums;
 using Magpie.Sdk.Security;
+using Magpie.Sdk.Services;
 
 using Microsoft.IdentityModel.Tokens;
 

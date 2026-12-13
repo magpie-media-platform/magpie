@@ -62,6 +62,8 @@ export interface ExtensionItem {
 
     packageId: string;
 
+    assemblyName: string;
+
     name: string;
 
     version: string;
@@ -101,6 +103,7 @@ function transformExtension(ext: ApiExtension): ExtensionItem {
     return {
         id: ext.id,
         packageId: ext.packageId,
+        assemblyName: ext.assemblyName,
         name: ext.name,
         version: ext.version,
         enabled: ext.enabled,

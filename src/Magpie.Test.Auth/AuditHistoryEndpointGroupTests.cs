@@ -4,7 +4,6 @@ using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 
-using Magpie.Abstractions.Auth;
 using Magpie.Api;
 using Magpie.Models;
 using Magpie.Models.Arguments;

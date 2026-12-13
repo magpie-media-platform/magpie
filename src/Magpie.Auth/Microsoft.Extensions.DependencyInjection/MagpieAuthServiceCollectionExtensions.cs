@@ -2,7 +2,6 @@ using System;
 using System.Linq;
 using System.Security.Claims;
 
-using Magpie.Abstractions.Auth;
 using Magpie.Auth;
 using Magpie.Models.Enums;
 using Magpie.Sdk.Auth;

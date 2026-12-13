@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 using Magpie.Models.Data;
 using Magpie.Models.Security;
 
-namespace Magpie.Abstractions.Auth;
+namespace Magpie.Sdk.Services;
 
 /// <summary>
 /// The service contract for access tokens and refresh tokens.

@@ -7,7 +7,7 @@ import { AuthTestProvider as AuthProvider } from '@/test/AuthTestProvider';
 import { Role } from '@/auth/types';
 import { ApiError } from '@/lib/api';
 import * as authApiModule from '@/lib/authApi';
-import { clearAuthStorage } from '@/lib/tokenStorage';
+import { clearAuthStorage, tokenStorage } from '@/lib/tokenStorage';
 
 import { LoginPage } from './LoginPage';
 
@@ -24,6 +24,8 @@ vi.mock('@/lib/authApi', async (importOriginal) => {
         login: vi.fn(),
         logout: vi.fn(),
         refreshAccessToken: vi.fn(),
+        completeExternalSignIn: vi.fn(),
+        listExternalSignIns: vi.fn(),
     };
 });
 
@@ -59,6 +61,7 @@ describe('LoginPage', () => {
         vi.resetAllMocks();
         instanceNameState.name = 'Magpie';
         clearAuthStorage();
+        vi.mocked(authApiModule.listExternalSignIns).mockResolvedValue([]);
     });
 
     afterEach(() => {
@@ -290,5 +293,78 @@ describe('LoginPage', () => {
         expect(usernameInput).toHaveAttribute('aria-invalid', 'true');
         expect(passwordInput).toHaveAttribute('aria-describedby', 'login-error');
         expect(passwordInput).toHaveAttribute('aria-invalid', 'true');
+    });
+
+    it('links each external sign-in entry to its start path with the return location', async () => {
+        vi.mocked(authApiModule.listExternalSignIns).mockResolvedValue([{ name: 'Authelia', path: '/api/oidc/login' }]);
+
+        renderLoginPage({ pathname: '/login', state: { from: { pathname: '/library', search: '?view=list' } } });
+
+        const link = await screen.findByRole('link', { name: 'Authelia' });
+        expect(link.getAttribute('href')).toMatch(/\/api\/oidc\/login\?returnUrl=%2Flibrary%3Fview%3Dlist$/);
+    });
+
+    it('shows no external sign-in area when no provider is available', async () => {
+        renderLoginPage();
+
+        await waitFor(() => expect(vi.mocked(authApiModule.listExternalSignIns)).toHaveBeenCalled());
+        expect(screen.queryByTestId('external-sign-ins')).not.toBeInTheDocument();
+    });
+
+    it.each([
+        ['a new session', null],
+        ['a replacement session', 'previous-user'],
+    ])('completes an external sign-in once and restores the return location for %s', async (_name, previousUser) => {
+        if (previousUser) {
+            tokenStorage.set(`header.${btoa(JSON.stringify({ sub: previousUser }))}.signature`);
+        }
+        vi.mocked(authApiModule.completeExternalSignIn).mockResolvedValue({
+            id: 'user-1',
+            username: 'oidc-user',
+            role: Role.Viewer,
+        });
+
+        renderLoginPage('/login?externalSignIn=complete&returnUrl=%2Flibrary%3Fview%3Dlist');
+
+        expect(await screen.findByTestId('location-probe')).toHaveTextContent('/library?view=list');
+        expect(vi.mocked(authApiModule.completeExternalSignIn)).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ['a protocol-relative path', '%2F%2Fevil.example'],
+        ['a backslash path', '%2F%5Cevil.example'],
+        ['a tab that URL parsing removes', '%2F%09%2Fevil.example'],
+        ['a line break that URL parsing removes', '%2F%0A%2Fevil.example'],
+        ['a trailing carriage return', '%2Flibrary%0D'],
+        ['a C1 control character', '%2Flibrary%C2%85'],
+    ])('ignores a return location with %s after an external sign-in', async (_name, returnUrl) => {
+        vi.mocked(authApiModule.completeExternalSignIn).mockResolvedValue({
+            id: 'user-1',
+            username: 'oidc-user',
+            role: Role.Viewer,
+        });
+
+        renderLoginPage(`/login?externalSignIn=complete&returnUrl=${returnUrl}`);
+
+        expect(await screen.findByText('Home page')).toBeInTheDocument();
+    });
+
+    it('shows an error when the external sign-in session cannot start', async () => {
+        vi.mocked(authApiModule.completeExternalSignIn).mockRejectedValue(new ApiError(401, 'Unauthorized'));
+
+        renderLoginPage('/login?externalSignIn=complete&returnUrl=%2Flibrary');
+
+        expect(await screen.findByTestId('login-error')).toHaveTextContent(
+            'Sign in with the identity provider failed. Please try again.',
+        );
+    });
+
+    it('shows an error when the identity provider sign-in failed', () => {
+        renderLoginPage('/login?externalSignIn=failed');
+
+        expect(screen.getByTestId('login-error')).toHaveTextContent(
+            'Sign in with the identity provider failed. Please try again.',
+        );
+        expect(vi.mocked(authApiModule.completeExternalSignIn)).not.toHaveBeenCalled();
     });
 });

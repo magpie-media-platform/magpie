@@ -16,7 +16,7 @@ The host first checks for an [API key](../../administration/access.md#issuing-an
 | `AuthenticationAttempt.Rejected(reason)` | A credential was supplied and failed verification. The host moves on to the next provider. |
 | `AuthenticationAttempt.Authenticated(principal)` | Verification succeeded and the principal maps to a Magpie account. |
 
-Return `Rejected` only for a credential the provider recognizes. The host takes the first valid result. It requires a GUID `NameIdentifier` claim and checks that the account exists and is enabled, but it uses the other claims as given, so build the role claim from the verified account. The host does not catch exceptions from `TryAuthenticateAsync`. A throw fails the request and skips the remaining providers, so return `Rejected` or `None` for expected failures such as an unreachable identity service. When an endpoint issues a challenge, the host calls `ChallengeAsync` on every request provider.
+Return `Rejected` only for a credential the provider recognizes. The host takes the first valid result. It requires a GUID `NameIdentifier` claim and checks that the account exists and is enabled. The highest role in the claims cannot exceed the current account role. Build the role claim from the verified account. The host does not catch exceptions from `TryAuthenticateAsync`. A throw fails the request and skips the remaining providers, so return `Rejected` or `None` for expected failures such as an unreachable identity service. When an endpoint issues a challenge, the host calls `ChallengeAsync` on every request provider.
 
 This is the end of a successful `TryAuthenticateAsync`, where `user` is a verified, enabled Magpie `User`. It uses `System.Security.Claims`:
 
@@ -37,7 +37,11 @@ The [bearer provider](../../../src/Magpie.Auth/JwtBearerAuthenticationProvider.c
 
 ## The login flow
 
-The login service tries the local provider first, then the other credential providers in registration order, and stops at the first one that returns a `User`. Return null when the credentials are not yours. The service issues tokens for whatever account you return without further checks, so return only an existing, enabled account. Look it up with `IUserService.GetAuthenticationUserAsync`. `IUserService.CreateAsync` creates local accounts only. The [local provider](../../../src/Magpie.Auth/LocalCredentialAuthenticationProvider.cs) is the model for this contract.
+The login service tries the local provider first, then the other credential providers in registration order, and stops at the first one that returns a `User`. Return null when the credentials are not yours. The service issues tokens for whatever account you return without further checks, so return only an existing, enabled account. Look it up with `IUserService.GetAuthenticationUserAsync`. `IUserService.CreateAsync` creates local accounts only. For someone from an outside service, `CreateExternalAsync` finds or creates the linked account. The [local provider](../../../src/Magpie.Auth/LocalCredentialAuthenticationProvider.cs) is the model for this contract.
+
+## Signing in on another site
+
+Some identity services sign people in on their own site. For these, `IExternalSignInProvider` adds a button to the login page that takes the person there. The extension verifies the result and starts the Magpie session. [OpenID Connect](../../../src/Magpie.Extensions.OpenIdConnect/README.md) works this way and is the model for the [contract](../../../src/Magpie.Sdk/Auth/IExternalSignInProvider.cs).
 
 ## Registering the provider
 

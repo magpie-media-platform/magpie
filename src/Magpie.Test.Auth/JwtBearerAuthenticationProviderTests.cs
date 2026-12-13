@@ -2,10 +2,10 @@ using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 
-using Magpie.Abstractions.Auth;
 using Magpie.Auth;
 using Magpie.Sdk.Api;
 using Magpie.Sdk.Auth;
+using Magpie.Sdk.Services;
 
 using Microsoft.AspNetCore.Http;
 

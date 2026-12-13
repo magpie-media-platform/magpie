@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\Magpie.Sdk\Magpie.Sdk.csproj" />
+    <PackageReference Include="Novell.Directory.Ldap.NETStandard" />
+    <InternalsVisibleTo Include="Magpie.Test.Extensions.Ldap" />
+    <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
+    <EmbeddedResource Include="Assets\*.js" />
+    <EmbeddedResource Include="..\Magpie.Extensions.Wikidata\Assets\metadata-settings.html" Link="Assets\metadata-settings.html" />
+  </ItemGroup>
+</Project>

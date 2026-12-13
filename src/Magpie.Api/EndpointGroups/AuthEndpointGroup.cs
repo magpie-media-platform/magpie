@@ -1,16 +1,20 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
 using Magpie.Models.Api;
 using Magpie.Models.Security;
 using Magpie.Sdk.Api;
+using Magpie.Sdk.Auth;
 using Magpie.Sdk.Services;
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Logging;
 
 namespace Magpie.Api.EndpointGroups;
 
@@ -96,6 +100,11 @@ internal sealed class AuthEndpointGroup : IApiEndpointGroup
             .WithName(nameof(AuthRefreshAsync))
             .Produces<AuthTokenResponse>()
             .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .AllowAnonymous();
+
+        builder.MapGet("sign-ins", ListSignInsAsync)
+            .WithName(nameof(ListSignInsAsync))
+            .Produces<IReadOnlyList<ExternalSignIn>>()
             .AllowAnonymous();
 
         builder.MapGet("permissions", GetPermissions)
@@ -200,11 +209,57 @@ internal sealed class AuthEndpointGroup : IApiEndpointGroup
         });
     }
 
+    internal async Task<IResult> ListSignInsAsync(
+        [FromServices] IEnumerable<IExternalSignInProvider> providers,
+        [FromServices] ILogger<AuthEndpointGroup> logger,
+        CancellationToken cancellationToken)
+    {
+        var signIns = new List<ExternalSignIn>();
+        foreach (var provider in providers)
+        {
+            IReadOnlyList<ExternalSignIn?>? entries;
+            try
+            {
+                entries = await provider.ListSignInsAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (
+                ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning(
+                    ex,
+                    "Sign-in provider {Provider} failed to list sign-in entries",
+                    provider.GetType().FullName);
+                continue;
+            }
+
+            foreach (var entry in entries ?? [])
+            {
+                if (entry is null || string.IsNullOrWhiteSpace(entry.Name) || !IsSiteRelativePath(entry.Path))
+                {
+                    logger.LogWarning(
+                        "Sign-in provider {Provider} returned an entry without a name or a site-relative path",
+                        provider.GetType().FullName);
+                    continue;
+                }
+
+                signIns.Add(entry);
+            }
+        }
+
+        return Results.Ok(signIns);
+    }
+
     internal IResult GetPermissions(
         [FromServices] IAuthService authService,
         AuthenticatedUser user)
     {
         return Results.Ok(authService.GetEffectivePermissions(user.Role));
+    }
+
+    // URL parsers remove tabs and line breaks, so "/\t/host" would become the off-site path "//host".
+    private static bool IsSiteRelativePath(string? path)
+    {
+        return path is ['/', ..] && (path.Length == 1 || path[1] is not ('/' or '\\')) && !path.Any(char.IsControl);
     }
 
     private static string? GetRenewalKey(HttpContext context)

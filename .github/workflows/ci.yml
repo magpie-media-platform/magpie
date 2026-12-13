@@ -23,10 +23,12 @@ env:
     Magpie.Extensions.Cardigann
     Magpie.Extensions.Emby
     Magpie.Extensions.Jellyfin
+    Magpie.Extensions.Ldap
     Magpie.Extensions.MediaInfo.FFProbe
     Magpie.Extensions.Movies
     Magpie.Extensions.Music
     Magpie.Extensions.MusicBrainz
+    Magpie.Extensions.OpenIdConnect
     Magpie.Extensions.OpenLibrary
     Magpie.Extensions.Plex
     Magpie.Extensions.Qbittorrent

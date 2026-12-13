@@ -801,4 +801,32 @@ describe('Slot', () => {
 
         warnSpy.mockRestore();
     });
+
+    it('keeps the default content mounted with its draft while the loader recovers', () => {
+        mockUseSlotExtensions.mockReturnValue({ extensions: [], isReady: false, isLoading: false, isError: true });
+        const rendered = render(
+            <Slot slot="extension.settings.Example.provider">
+                <input aria-label="Endpoint" />
+            </Slot>,
+        );
+        const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'Endpoint' });
+        input.value = 'https://draft.example';
+
+        for (const state of [
+            { extensions: [], isReady: false, isLoading: false, isError: false },
+            { extensions: [], isReady: false, isLoading: true, isError: false },
+            { extensions: [], isReady: true, isLoading: false, isError: false },
+        ]) {
+            mockUseSlotExtensions.mockReturnValue(state);
+            rendered.rerender(
+                <Slot slot="extension.settings.Example.provider">
+                    <input aria-label="Endpoint" />
+                </Slot>,
+            );
+            expect(screen.getByRole('textbox', { name: 'Endpoint' })).toBe(input);
+        }
+
+        expect(input.value).toBe('https://draft.example');
+        expect(input.closest('[data-slot]')).toHaveAttribute('data-slot-state', 'ready');
+    });
 });

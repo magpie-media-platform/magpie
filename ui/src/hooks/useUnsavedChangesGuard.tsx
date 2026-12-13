@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useBlocker } from 'react-router-dom';
 
 import { UnsavedChangesDialog } from '@/components/ui/UnsavedChangesDialog';
@@ -77,4 +77,36 @@ export function useUnsavedChangesGuard(active: boolean): void {
             unregister(key);
         };
     }, [active, register, unregister]);
+}
+
+/**
+ * Guards navigation while an extension element inside the container reports unsaved changes with the
+ * `magpie-unsaved-changes` event. The reports reset when the container unmounts or the reset key changes.
+ */
+export function useReportedUnsavedChangesGuard(containerRef: RefObject<HTMLElement | null>, resetKey: unknown): void {
+    const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+    useEffect(() => {
+        const container = containerRef.current;
+        if (!container) {
+            return;
+        }
+        const dirtyElements = new Set<EventTarget>();
+        const handleUnsavedChanges = (event: Event) => {
+            if (!event.target) {
+                return;
+            }
+            if ((event as CustomEvent<{ dirty?: boolean }>).detail?.dirty === true) {
+                dirtyElements.add(event.target);
+            } else {
+                dirtyElements.delete(event.target);
+            }
+            setHasUnsavedChanges(dirtyElements.size > 0);
+        };
+        container.addEventListener('magpie-unsaved-changes', handleUnsavedChanges);
+        return () => {
+            container.removeEventListener('magpie-unsaved-changes', handleUnsavedChanges);
+            setHasUnsavedChanges(false);
+        };
+    }, [containerRef, resetKey]);
+    useUnsavedChangesGuard(hasUnsavedChanges);
 }

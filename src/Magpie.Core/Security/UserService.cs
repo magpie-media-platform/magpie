@@ -8,10 +8,13 @@ using Magpie.Abstractions.Repositories;
 using Magpie.Abstractions.Security;
 using Magpie.Models.Arguments;
 using Magpie.Models.Data;
+using Magpie.Models.Enums;
 using Magpie.Models.Paging;
 using Magpie.Models.Security;
 using Magpie.Sdk.Security;
 using Magpie.Sdk.Services;
+
+using Microsoft.EntityFrameworkCore;
 
 namespace Magpie.Core.Security;
 
@@ -23,6 +26,7 @@ internal sealed class UserService(
     ITransactionManager transactionManager,
     TimeProvider timeProvider) : IUserService
 {
+    internal static readonly Guid SystemUserId = new("11111111-1111-1111-1111-111111111111");
     private const string LocalProviderType = "local";
 
     private static bool IsSystemAccount(User user) =>
@@ -76,6 +80,122 @@ internal sealed class UserService(
                 callerUserId,
                 cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<User?> CreateExternalAsync(
+        ExternalUserCreate create,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(create);
+        ArgumentException.ThrowIfNullOrWhiteSpace(create.ProviderType);
+        ArgumentException.ThrowIfNullOrWhiteSpace(create.ExternalId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(create.Username);
+        if (create.ExtensionId == Guid.Empty || !Enum.IsDefined(create.Role) ||
+            string.Equals(create.ProviderType, LocalProviderType, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(create.ProviderType, "system", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new MagpieException("The external account provider or role is invalid.");
+        }
+
+        var existing = await FindExternalAsync(create, cancellationToken).ConfigureAwait(false);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        var username = create.Username.Trim();
+        try
+        {
+            return await transactionManager.ExecuteWithTransactionAsync<User?>(
+                async token =>
+                {
+                    await users.LockAuthorizationAsync(SystemUserId, token).ConfigureAwait(false);
+                    var registered = await FindExternalAsync(create, token).ConfigureAwait(false);
+                    if (registered is not null ||
+                        await FindByUsernameAsync(username, token).ConfigureAwait(false) is not null)
+                    {
+                        return registered;
+                    }
+
+                    return await users.CreateAsync(
+                        new User
+                        {
+                            Id = Guid.NewGuid(),
+                            ExtensionId = create.ExtensionId,
+                            ProviderType = create.ProviderType,
+                            ExternalId = create.ExternalId,
+                            Username = username,
+                            Email = create.Email,
+                            Role = create.Role,
+                            Enabled = true
+                        },
+                        null,
+                        token).ConfigureAwait(false);
+                },
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateException)
+        {
+            existing = await FindExternalAsync(create, cancellationToken).ConfigureAwait(false);
+            if (existing is not null)
+            {
+                return existing;
+            }
+
+            if (await FindByUsernameAsync(username, cancellationToken).ConfigureAwait(false) is not null)
+            {
+                return null;
+            }
+
+            throw;
+        }
+    }
+
+    private Task<User?> FindExternalAsync(ExternalUserCreate create, CancellationToken cancellationToken)
+    {
+        return FindExternalAsync(create.ExtensionId, create.ProviderType, create.ExternalId, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<User?> FindExternalAsync(
+        Guid extensionId,
+        string providerType,
+        string externalId,
+        CancellationToken cancellationToken = default)
+    {
+        const int pageSize = 1000;
+        var pageNumber = 1;
+        while (true)
+        {
+            var page = await users.QueryAsync(
+                new UserQuery { ProviderType = providerType, ExternalId = externalId },
+                new PagingParameter { PageNumber = pageNumber, PageSize = pageSize },
+                null,
+                cancellationToken).ConfigureAwait(false);
+
+            // The database collation can match a case variant of the external identity.
+            var match = page.Items.SingleOrDefault(user =>
+                user.ExtensionId == extensionId &&
+                string.Equals(user.ProviderType, providerType, StringComparison.Ordinal) &&
+                string.Equals(user.ExternalId, externalId, StringComparison.Ordinal));
+            if (match is not null || (long)pageNumber * pageSize >= page.TotalItems)
+            {
+                return match;
+            }
+
+            pageNumber++;
+        }
+    }
+
+    /// <inheritdoc />
+    public Task<bool> SetRoleAsync(
+        Guid userId,
+        Role role,
+        Guid callerUserId,
+        CancellationToken cancellationToken = default)
+    {
+        return PatchAsync(userId, new UserPatch { Role = new() { Value = role } }, callerUserId, cancellationToken);
     }
 
     public async Task<bool> PatchAsync(
@@ -232,6 +352,12 @@ internal sealed class UserService(
         return matches.Items.SingleOrDefault();
     }
 
+    /// <inheritdoc />
+    public Task RecordSignInAsync(Guid userId, CancellationToken cancellationToken = default)
+    {
+        return users.ClearFailedLoginsAsync(userId, cancellationToken);
+    }
+
     public async Task<bool> VerifyPasswordAsync(
         User user,
         string password,
@@ -277,13 +403,13 @@ internal sealed class UserService(
 
     private async Task<bool> WouldRemoveLastEnabledAdminAsync(
         User user,
-        Models.Enums.Role role,
+        Role role,
         bool enabled,
         CancellationToken cancellationToken)
     {
         if (IsSystemAccount(user) ||
-            user is not { Role: Models.Enums.Role.Admin, Enabled: true } ||
-            (role == Models.Enums.Role.Admin && enabled))
+            user is not { Role: Role.Admin, Enabled: true } ||
+            (role == Role.Admin && enabled))
         {
             return false;
         }
@@ -293,7 +419,7 @@ internal sealed class UserService(
         while (true)
         {
             var page = await users.QueryAsync(
-                new UserQuery { Role = Models.Enums.Role.Admin, Enabled = true },
+                new UserQuery { Role = Role.Admin, Enabled = true },
                 new() { PageNumber = pageNumber, PageSize = pageSize },
                 null,
                 cancellationToken).ConfigureAwait(false);

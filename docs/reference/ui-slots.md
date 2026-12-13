@@ -73,6 +73,7 @@ These slots supply no entity ID, entity type, or additional slot context.
 | `system.status` | System status content. |
 | `admin.backups` | Content of the **Database** administration page, when database backups are available. |
 | `admin.extensions` | Content in the built-in **Extensions** administration screen. Use an [extension page](#extension-pages) for a separate page. |
+| `extension.settings.{assembly}.{group}` | Editor for one settings group on the extension's detail page, where `{assembly}` is the extension's assembly name and `{group}` is the settings group name. See [settings group editors](#settings-group-editors). |
 
 The two empty content-table regions can contain controls or other elements. Neither region supplies a selected item.
 
@@ -98,6 +99,14 @@ These regions appear in two places:
 | `content.gallery.poster` | Poster in each library gallery tile. | Current `ContentHierarchyItem.Id`; no entity type. |
 
 The same declaration can mount in several locations or tiles. Each mounted element must manage its own state and cleanup.
+
+### Settings group editors
+
+The extension detail page shows a general form for each settings group that has a schema. Declare `Replace` on `extension.settings.{assembly}.{group}` when the group needs its own editor, for example because the extension must process a value before it is stored. The host keeps the schema for the settings API and shows the replacement element in place of the form, with `data-magpie-extension-id` set from the declaration.
+
+While the declarations or the replacement element load, the host shows a read-only form or a loading message. It never shows an editable general form for a replaced group.
+
+The replacement element can report unsaved changes with the `magpie-unsaved-changes` event, as on an [extension page](#extension-pages).
 
 ## Gallery poster context
 
@@ -166,7 +175,7 @@ For a `/ext/{slug}` page, the host reads `nav.main`. For a `/admin/ext/{slug}` p
 
 The navigation label supplies the page title, with `Name` as its fallback. Without a matching declaration, the title uses the slug. The host adds the word Settings to an administration page title, for example **Scratch Settings**.
 
-An element on an extension page can dispatch a `magpie-unsaved-changes` custom event with `detail: { dirty: true }` when changes are pending, and `detail: { dirty: false }` when they are saved or discarded. The event needs `bubbles: true`, and `composed: true` from inside a shadow root. While any event target has pending changes, the host shows an **Unsaved Changes** dialog before in-app navigation, and the browser asks for confirmation before the page closes or reloads. Other slots ignore this event.
+An element on an extension page can dispatch a `magpie-unsaved-changes` custom event with `detail: { dirty: true }` when changes are pending, and `detail: { dirty: false }` when they are saved or discarded. The event needs `bubbles: true`, and `composed: true` from inside a shadow root. While any event target has pending changes, the host shows an **Unsaved Changes** dialog before in-app navigation, and the browser asks for confirmation before the page closes or reloads. Settings group editors on the extension detail page can use the same event. Other slots ignore it.
 
 ## Host attributes and lifecycle
 

@@ -43,10 +43,28 @@ export default defineConfig(({ mode }) => {
             },
         },
         server: {
+            fs:
+                mode === 'test'
+                    ? {
+                          allow: [
+                              __dirname,
+                              path.resolve(
+                                  __dirname,
+                                  '../src/Magpie.Extensions.OpenIdConnect/Assets',
+                              ),
+                              path.resolve(__dirname, '../src/Magpie.Extensions.Ldap/Assets'),
+                              path.resolve(
+                                  __dirname,
+                                  '../src/Magpie.Extensions.Wikidata/Assets',
+                              ),
+                          ],
+                      }
+                    : undefined,
             proxy: {
                 '/api': {
                     target: env.VITE_API_PROXY_TARGET || 'http://localhost:5000',
-                    changeOrigin: true,
+                    // The host uses the public port to name refresh and streaming cookies.
+                    changeOrigin: false,
                 },
             },
         },

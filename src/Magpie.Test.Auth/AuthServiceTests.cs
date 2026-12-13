@@ -3,7 +3,6 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Magpie.Abstractions;
-using Magpie.Abstractions.Auth;
 using Magpie.Abstractions.Repositories;
 using Magpie.Abstractions.Security;
 using Magpie.Auth;
@@ -292,5 +291,55 @@ public class AuthServiceTests
 
         // Assert
         Assert.That(result, Is.Null);
+        _userService.Verify(
+            service => service.RecordSignInAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [TestCase("local")]
+    [TestCase("ldap")]
+    public async Task VerifyCredentialsAsync_RecordsSuccessfulSignIn_WhenAnyProviderAuthenticates(string providerType)
+    {
+        // Arrange
+        var user = new User
+        {
+            Id = new Guid("f5eb9698-8cc0-4ffd-84c7-807394aa936b"),
+            Username = "alice",
+            ProviderType = providerType,
+            Enabled = true,
+            Role = Role.Viewer,
+            FailedLoginAttempts = 2,
+            LockedUntil = new DateTime(2026, 11, 4, 11, 59, 0, DateTimeKind.Utc)
+        };
+        var provider = new Mock<ICredentialAuthenticationProvider>();
+        provider.SetupGet(value => value.ProviderType).Returns(providerType);
+        provider.Setup(value => value.VerifyCredentialsAsync("alice", "password", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(user);
+        var time = new Mock<TimeProvider>();
+        time.Setup(value => value.GetUtcNow()).Returns(new DateTimeOffset(2026, 11, 4, 12, 0, 0, TimeSpan.Zero));
+        var subject = new AuthService(
+            [provider.Object],
+            _tokenService.Object,
+            _userService.Object,
+            time.Object,
+            NullLogger<AuthService>.Instance,
+            Mock.Of<ITransactionManager>(),
+            Mock.Of<IRefreshTokenRepository>(),
+            Mock.Of<IDataProtectionService>());
+
+        // Act
+        var result = await subject.VerifyCredentialsAsync("alice", "password").ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.SameAs(user));
+            Assert.That(user.FailedLoginAttempts, Is.Zero);
+            Assert.That(user.LockedUntil, Is.Null);
+            Assert.That(user.LastLoginAt, Is.EqualTo(new DateTime(2026, 11, 4, 12, 0, 0, DateTimeKind.Utc)));
+            _userService.Verify(
+                service => service.RecordSignInAsync(user.Id, It.IsAny<CancellationToken>()),
+                Times.Once);
+        }
     }
 }

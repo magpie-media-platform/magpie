@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import {
+    completeExternalSignIn,
     decodeJwtUser,
+    getExternalSignInUrl,
     login,
     logout,
     refreshAccessToken,
@@ -247,6 +249,46 @@ describe('authApi', () => {
             await expect(login('', '')).rejects.toMatchObject({
                 status: 400,
             });
+        });
+    });
+
+    describe('completeExternalSignIn', () => {
+        it('starts the session from the refresh cookie without a stored token', async () => {
+            const accessToken = createMockJwt({ sub: 'user-456', name: 'oidc-user', role: '0' });
+            mockFetch.mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                json: async () => ({ accessToken, accessTokenExpiresAt: new Date(Date.now() + 3600000).toISOString() }),
+                headers: new Headers({ 'content-type': 'application/json' }),
+            });
+
+            const user = await completeExternalSignIn();
+
+            const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+            expect(url).toMatch(/\/auth\/refresh$/);
+            expect(init).toMatchObject({ method: 'POST', credentials: 'include' });
+            expect(new Headers(init.headers).has('Authorization')).toBe(false);
+            expect(user).toEqual({ id: 'user-456', username: 'oidc-user', role: Role.Viewer });
+            expect(tokenStorage.get()).toBe(accessToken);
+        });
+    });
+
+    describe('getExternalSignInUrl', () => {
+        it('starts sign-in on the UI origin when the API uses a different port', () => {
+            vi.stubEnv('VITE_API_URL', 'http://localhost:5000/api');
+            try {
+                const url = getExternalSignInUrl({ name: 'Authelia', path: '/api/oidc/login' }, '/');
+
+                expect(new URL(url).origin).toBe(window.location.origin);
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        });
+
+        it('adds the return location to the start path', () => {
+            const url = getExternalSignInUrl({ name: 'Authelia', path: '/api/oidc/login' }, '/library?view=list');
+
+            expect(url).toMatch(/\/api\/oidc\/login\?returnUrl=%2Flibrary%3Fview%3Dlist$/);
         });
     });
 

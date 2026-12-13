@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
+    <InternalsVisibleTo Include="Magpie.Test.Extensions.OpenIdConnect" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Magpie.Sdk\Magpie.Sdk.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\openid-connect-settings.js" LogicalName="Magpie.Extensions.OpenIdConnect.Assets.openid-connect-settings.js" />
+    <EmbeddedResource Include="..\Magpie.Extensions.Wikidata\Assets\metadata-settings.html" Link="Assets\metadata-settings.html" LogicalName="Magpie.Extensions.OpenIdConnect.Assets.metadata-settings.html" />
+  </ItemGroup>
+
+</Project>

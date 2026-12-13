@@ -18,6 +18,7 @@ rootCommand.AddApiProxyCommands(async cancellationToken =>
 
     builder.WebHost.UseTestServer();
     builder.AddMagpieCli();
+    builder.Services.AddMagpieAuthenticationScheme();
     builder.AddMagpieSystem(new HostStatusInfo { Mode = HostMode.Default });
 
     await builder.PrepareMagpieDatabaseAsync(cancellationToken).ConfigureAwait(false);

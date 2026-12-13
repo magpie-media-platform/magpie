@@ -16,6 +16,7 @@ using Magpie.Models.Enums;
 using Magpie.Models.Patch;
 using Magpie.Sdk.Configuration;
 using Magpie.Sdk.Integrations;
+using Magpie.Sdk.Security;
 using Magpie.Sdk.Services;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -31,7 +32,8 @@ internal sealed class SettingsService(
     IEnumerable<IExtensionConfigurationTester> configurationTesters,
     ILogger<SettingsService> logger,
     IExtensionRepository extensionRepository,
-    IServiceScopeFactory scopeFactory) : ISettingsService
+    IServiceScopeFactory scopeFactory,
+    IDataProtectionProvider protector) : ISettingsService
 {
     private static readonly IReadOnlyList<string> SystemSettingsGroupNames = [MonitoringGroupName, SetupGroupName];
     private const string MonitoringGroupName = "monitoring";
@@ -231,29 +233,29 @@ internal sealed class SettingsService(
         };
     }
 
-    private static void ApplyPatch(IDictionary<string, string> settings, DictionaryPatch<string, string, string> patch)
+    private void ApplyPatch(
+        IDictionary<string, string> settings,
+        DictionaryPatch<string, string, string> patch,
+        IReadOnlyList<SettingSchemaDefinition>? schema)
     {
-        if (patch.Remove is not null)
+        var protectedKeys = schema?.Where(field => field.Secret && field.ProtectAtRest)
+            .Select(field => field.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var key in patch.Remove ?? [])
         {
-            foreach (var key in patch.Remove)
-            {
-                settings.Remove(key);
-            }
+            settings.Remove(protectedKeys is not null && protectedKeys.TryGetValue(key, out var name) ? name : key);
         }
 
-        if (patch.Add is not null)
+        foreach (var (key, value) in (patch.Add ?? []).Concat(patch.Update ?? []))
         {
-            foreach (var entry in patch.Add)
+            if (protectedKeys is not null && protectedKeys.TryGetValue(key, out var name))
             {
-                settings[entry.Key] = entry.Value;
+                settings[name] = string.IsNullOrEmpty(value) ? value : protector.Protect(value);
             }
-        }
-
-        if (patch.Update is not null)
-        {
-            foreach (var entry in patch.Update)
+            else
             {
-                settings[entry.Key] = entry.Value;
+                settings[key] = value;
             }
         }
     }
@@ -422,7 +424,8 @@ internal sealed class SettingsService(
             name,
             patch.Settings,
             callerUserId,
-            cancellationToken)
+            cancellationToken,
+            binding?.Definition.SettingsSchema)
             .ConfigureAwait(false);
     }
 
@@ -484,7 +487,8 @@ internal sealed class SettingsService(
         string name,
         DictionaryPatch<string, string, string> patch,
         Guid callerUserId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<SettingSchemaDefinition>? schema = null)
     {
         var group = await settingsRepository
             .GetByIdAsync(new SettingsGroupLookupKey(extensionId, name), cancellationToken)
@@ -492,7 +496,7 @@ internal sealed class SettingsService(
         var current = ToSettings(group);
 
         var desired = new Dictionary<string, string>(current);
-        ApplyPatch(desired, patch);
+        ApplyPatch(desired, patch, schema);
 
         var add = desired
             .Where(e => !current.ContainsKey(e.Key))

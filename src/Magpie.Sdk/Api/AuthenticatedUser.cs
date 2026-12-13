@@ -44,7 +44,12 @@ public sealed record AuthenticatedUser(Guid Id, Role Role = Role.Viewer)
         return ValueTask.FromResult<AuthenticatedUser?>(new AuthenticatedUser(id, role));
     }
 
-    private static Role HighestRole(ClaimsPrincipal principal)
+    /// <summary>
+    /// Gets the highest role of a principal.
+    /// </summary>
+    /// <param name="principal">The principal whose role claims to read</param>
+    /// <returns>The highest role, or <see cref="Role.Viewer"/> when the principal has no role claim</returns>
+    public static Role HighestRole(ClaimsPrincipal principal)
     {
         var highest = Role.Viewer;
         foreach (var claim in principal.FindAll(ClaimTypes.Role))

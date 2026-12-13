@@ -35,6 +35,7 @@ vi.mock('@/auth', async (importOriginal) => {
             retryPermissions: () => {},
             signOut: async () => {},
             login: async () => {},
+            completeExternalSignIn: async () => {},
         }),
     };
 });

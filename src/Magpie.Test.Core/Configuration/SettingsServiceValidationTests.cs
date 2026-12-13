@@ -15,6 +15,7 @@ using Magpie.Models.Enums;
 using Magpie.Models.Patch;
 using Magpie.Sdk.Configuration;
 using Magpie.Sdk.Integrations;
+using Magpie.Sdk.Security;
 using Magpie.Sdk.Services;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -49,7 +50,8 @@ public sealed class SettingsServiceValidationTests
             [],
             NullLogger<SettingsService>.Instance,
             Mock.Of<IExtensionRepository>(),
-            Mock.Of<IServiceScopeFactory>());
+            Mock.Of<IServiceScopeFactory>(),
+            Mock.Of<IDataProtectionProvider>());
     }
 
     [Test]
@@ -619,7 +621,8 @@ public sealed class SettingsServiceValidationTests
             [],
             NullLogger<SettingsService>.Instance,
             extensionRepository.Object,
-            Mock.Of<IServiceScopeFactory>());
+            Mock.Of<IServiceScopeFactory>(),
+            Mock.Of<IDataProtectionProvider>());
 
         // Act
         var result = await subject.ListGroupsAsync().ConfigureAwait(false);
@@ -698,7 +701,8 @@ public sealed class SettingsServiceValidationTests
             [],
             NullLogger<SettingsService>.Instance,
             extensionRepository.Object,
-            services.GetRequiredService<IServiceScopeFactory>());
+            services.GetRequiredService<IServiceScopeFactory>(),
+            Mock.Of<IDataProtectionProvider>());
 
         // Act
         var result = await subject.GetExtensionGroupAsync(loadedId, groupName).ConfigureAwait(false);
@@ -719,7 +723,54 @@ public sealed class SettingsServiceValidationTests
     }
 
     [Test]
-    public async Task PatchExtensionGroupAsync_UsesLoadedExtensionId_WhenWritingSettings()
+    public async Task PatchExtensionGroupAsync_SavesTheSettings_WhenTheExtensionIsNotLoaded()
+    {
+        // Arrange
+        var extensionId = new Guid("0b1f6b0e-6f0c-4c39-9a53-52a7c1f0d6e4");
+        var settingsRepository = new Mock<ISettingsRepository>();
+        settingsRepository.Setup(value => value.PatchAsync(
+            It.IsAny<SettingsGroupPatch>(),
+            It.IsAny<Guid>(),
+            It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var extensionRepository = new Mock<IExtensionRepository>();
+        extensionRepository.Setup(value => value.ListAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        var subject = new SettingsService(
+            settingsRepository.Object,
+            _hierarchy.Object,
+            _transactionManager.Object,
+            [],
+            [],
+            NullLogger<SettingsService>.Instance,
+            extensionRepository.Object,
+            Mock.Of<IServiceScopeFactory>(),
+            Mock.Of<IDataProtectionProvider>());
+
+        // Act
+        var result = await subject.PatchExtensionGroupAsync(
+            extensionId,
+            "provider",
+            new SettingsGroupPatch
+            {
+                Name = "provider",
+                Settings = new DictionaryPatch<string, string, string>
+                {
+                    Add = new Dictionary<string, string> { ["endpoint"] = "local://disabled" }
+                }
+            },
+            Guid.Empty).ConfigureAwait(false);
+
+        // Assert
+        Assert.That(result, Is.True);
+    }
+
+    [TestCase(false, "apiKey")]
+    [TestCase(true, "apiKey")]
+    [TestCase(false, "ApiKey")]
+    [TestCase(true, "APIKEY")]
+    public async Task PatchExtensionGroupAsync_ProtectsTheSecretForTheLoadedExtension_WhenWritingSettings(
+        bool legacy,
+        string key)
     {
         // Arrange
         var definitionId = Guid.NewGuid();
@@ -733,16 +784,31 @@ public sealed class SettingsServiceValidationTests
                 {
                     ExtensionId = definitionId,
                     Name = groupName,
-                    SettingsSchema = [new SettingSchemaDefinition { Key = "apiKey", Type = DataType.String }]
+                    SettingsSchema =
+                    [
+                        new SettingSchemaDefinition
+                        {
+                            Key = "apiKey",
+                            Type = DataType.String,
+                            Secret = true,
+                            ProtectAtRest = true
+                        }
+                    ]
                 }
             ]
         };
+        var stored = new SettingsGroup { Id = Guid.NewGuid(), ExtensionId = loadedId, Name = groupName };
+        if (legacy)
+        {
+            stored.Settings.Add(new Setting { Key = "apiKey", Value = "secret" });
+        }
+
         var settingsRepository = new Mock<ISettingsRepository>();
         settingsRepository
             .Setup(value => value.GetByIdAsync(
                 It.Is<SettingsGroupLookupKey>(key => key.ExtensionId == loadedId && key.Name == groupName),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new SettingsGroup { Id = Guid.NewGuid(), ExtensionId = loadedId, Name = groupName });
+            .ReturnsAsync(stored);
         settingsRepository.Setup(value => value.PatchAsync(
             It.IsAny<SettingsGroupPatch>(),
             It.IsAny<Guid>(),
@@ -761,6 +827,8 @@ public sealed class SettingsServiceValidationTests
                     AssemblyName = "Magpie.Test.Core"
                 }
             ]);
+        var protector = new Mock<IDataProtectionProvider>();
+        protector.Setup(value => value.Protect("secret")).Returns("protected-value");
         var subject = new SettingsService(
             settingsRepository.Object,
             _hierarchy.Object,
@@ -769,7 +837,8 @@ public sealed class SettingsServiceValidationTests
             [],
             NullLogger<SettingsService>.Instance,
             extensionRepository.Object,
-            Mock.Of<IServiceScopeFactory>());
+            Mock.Of<IServiceScopeFactory>(),
+            protector.Object);
 
         // Act
         var result = await subject.PatchExtensionGroupAsync(
@@ -780,7 +849,7 @@ public sealed class SettingsServiceValidationTests
                 Name = groupName,
                 Settings = new DictionaryPatch<string, string, string>
                 {
-                    Add = new Dictionary<string, string> { ["apiKey"] = "secret" }
+                    Add = new Dictionary<string, string> { [key] = "secret" }
                 }
             },
             Guid.NewGuid()).ConfigureAwait(false);
@@ -789,7 +858,9 @@ public sealed class SettingsServiceValidationTests
         Assert.That(result, Is.True);
         settingsRepository.Verify(
             value => value.PatchAsync(
-                It.Is<SettingsGroupPatch>(patch => patch.ExtensionId == loadedId && patch.Name == groupName),
+                It.Is<SettingsGroupPatch>(patch => patch.ExtensionId == loadedId &&
+                    patch.Name == groupName &&
+                    (patch.Settings.Add ?? patch.Settings.Update)!["apiKey"] == "protected-value"),
                 It.IsAny<Guid>(),
                 It.IsAny<CancellationToken>()),
             Times.Once());
@@ -847,7 +918,8 @@ public sealed class SettingsServiceValidationTests
             [tester.Object],
             NullLogger<SettingsService>.Instance,
             extensionRepository.Object,
-            Mock.Of<IServiceScopeFactory>());
+            Mock.Of<IServiceScopeFactory>(),
+            Mock.Of<IDataProtectionProvider>());
 
         // Act
         var result = await subject.TestGroupAsync(
@@ -915,7 +987,8 @@ public sealed class SettingsServiceValidationTests
             testers,
             NullLogger<SettingsService>.Instance,
             extensionRepository.Object,
-            Mock.Of<IServiceScopeFactory>());
+            Mock.Of<IServiceScopeFactory>(),
+            Mock.Of<IDataProtectionProvider>());
 
         // Act
         var result = await subject.ListGroupsAsync().ConfigureAwait(false);
@@ -972,7 +1045,8 @@ public sealed class SettingsServiceValidationTests
             [],
             NullLogger<SettingsService>.Instance,
             extensionRepository.Object,
-            Mock.Of<IServiceScopeFactory>());
+            Mock.Of<IServiceScopeFactory>(),
+            Mock.Of<IDataProtectionProvider>());
 
         // Act
         var result = await subject.ListGroupsAsync().ConfigureAwait(false);
@@ -1035,7 +1109,8 @@ public sealed class SettingsServiceValidationTests
             testers,
             NullLogger<SettingsService>.Instance,
             extensionRepository.Object,
-            services.GetRequiredService<IServiceScopeFactory>());
+            services.GetRequiredService<IServiceScopeFactory>(),
+            Mock.Of<IDataProtectionProvider>());
 
         // Act
         var detail = await subject.GetExtensionGroupAsync(loadedId, groupName).ConfigureAwait(false);
@@ -1094,7 +1169,8 @@ public sealed class SettingsServiceValidationTests
             [],
             NullLogger<SettingsService>.Instance,
             extensionRepository.Object,
-            services.GetRequiredService<IServiceScopeFactory>());
+            services.GetRequiredService<IServiceScopeFactory>(),
+            Mock.Of<IDataProtectionProvider>());
 
         // Act
         var detail = await subject.GetExtensionGroupAsync(loadedId, groupName).ConfigureAwait(false);
@@ -1123,7 +1199,8 @@ public sealed class SettingsServiceValidationTests
             [],
             NullLogger<SettingsService>.Instance,
             Mock.Of<IExtensionRepository>(),
-            Mock.Of<IServiceScopeFactory>());
+            Mock.Of<IServiceScopeFactory>(),
+            Mock.Of<IDataProtectionProvider>());
         var patch = new SettingsGroupPatch
         {
             Name = group,
@@ -1164,7 +1241,8 @@ public sealed class SettingsServiceValidationTests
             [],
             NullLogger<SettingsService>.Instance,
             Mock.Of<IExtensionRepository>(),
-            Mock.Of<IServiceScopeFactory>());
+            Mock.Of<IServiceScopeFactory>(),
+            Mock.Of<IDataProtectionProvider>());
         var patch = new SettingsGroupPatch
         {
             Name = "monitoring",
@@ -1214,7 +1292,8 @@ public sealed class SettingsServiceValidationTests
             [],
             NullLogger<SettingsService>.Instance,
             Mock.Of<IExtensionRepository>(),
-            Mock.Of<IServiceScopeFactory>());
+            Mock.Of<IServiceScopeFactory>(),
+            Mock.Of<IDataProtectionProvider>());
 
         // Act
         var name = await subject.GetInstanceNameAsync().ConfigureAwait(false);

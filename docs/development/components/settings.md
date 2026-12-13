@@ -28,7 +28,7 @@ Each provider contributes groups, and shouldn't declare the same group name twic
 
 Declare field types, options, defaults, and secret flags accurately. `DefaultValue` fills the form field, but Magpie stores it only when an administrator saves the group, so apply the same default in the component when the key is absent. `Required` marks the field in the form and doesn't prevent a save.
 
-The settings API leaves stored secret values out of ordinary responses and reports only whether each is set. `ISettingsService` does return secrets to components, so keep them out of logs, test messages, findings, and any [UI asset](ui-assets.md).
+The settings API leaves stored secret values out of ordinary responses and reports only whether each is set. Set `ProtectAtRest` on a secret to have Magpie encrypt it in the database too. `ISettingsService` does return secrets to components, so keep them out of logs, test messages, findings, and any [UI asset](ui-assets.md).
 
 ## Testing candidate values
 

@@ -9,7 +9,6 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Magpie.Abstractions;
-using Magpie.Abstractions.Auth;
 using Magpie.Abstractions.Repositories;
 using Magpie.Abstractions.Security;
 using Magpie.Models.Authorization;
@@ -113,6 +112,10 @@ internal sealed class AuthService(
 
             if (user is not null)
             {
+                await userService.RecordSignInAsync(user.Id, cancellationToken).ConfigureAwait(false);
+                user.FailedLoginAttempts = 0;
+                user.LockedUntil = null;
+                user.LastLoginAt = timeProvider.GetUtcNow().UtcDateTime;
                 return user;
             }
         }
