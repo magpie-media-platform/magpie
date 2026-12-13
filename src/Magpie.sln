@@ -89,6 +89,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Magpie.CommandLine", "Magpi
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Magpie.CommandLine.Generators", "Magpie.CommandLine.Generators\Magpie.CommandLine.Generators.csproj", "{7FCEB873-B45C-4EC0-B8EB-A06EA581ABFC}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Magpie.Extensions.PlayablePosters", "Magpie.Extensions.PlayablePosters\Magpie.Extensions.PlayablePosters.csproj", "{801DEBD9-6B89-4CC7-A3B3-47C0ABA8C189}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Magpie.Test.Extensions.PlayablePosters", "Magpie.Test.Extensions.PlayablePosters\Magpie.Test.Extensions.PlayablePosters.csproj", "{40326587-923F-456A-9151-7E544FAA0A9F}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -615,6 +619,30 @@ Global
 		{7FCEB873-B45C-4EC0-B8EB-A06EA581ABFC}.Release|x64.Build.0 = Release|Any CPU
 		{7FCEB873-B45C-4EC0-B8EB-A06EA581ABFC}.Release|x86.ActiveCfg = Release|Any CPU
 		{7FCEB873-B45C-4EC0-B8EB-A06EA581ABFC}.Release|x86.Build.0 = Release|Any CPU
+		{801DEBD9-6B89-4CC7-A3B3-47C0ABA8C189}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{801DEBD9-6B89-4CC7-A3B3-47C0ABA8C189}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{801DEBD9-6B89-4CC7-A3B3-47C0ABA8C189}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{801DEBD9-6B89-4CC7-A3B3-47C0ABA8C189}.Debug|x64.Build.0 = Debug|Any CPU
+		{801DEBD9-6B89-4CC7-A3B3-47C0ABA8C189}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{801DEBD9-6B89-4CC7-A3B3-47C0ABA8C189}.Debug|x86.Build.0 = Debug|Any CPU
+		{801DEBD9-6B89-4CC7-A3B3-47C0ABA8C189}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{801DEBD9-6B89-4CC7-A3B3-47C0ABA8C189}.Release|Any CPU.Build.0 = Release|Any CPU
+		{801DEBD9-6B89-4CC7-A3B3-47C0ABA8C189}.Release|x64.ActiveCfg = Release|Any CPU
+		{801DEBD9-6B89-4CC7-A3B3-47C0ABA8C189}.Release|x64.Build.0 = Release|Any CPU
+		{801DEBD9-6B89-4CC7-A3B3-47C0ABA8C189}.Release|x86.ActiveCfg = Release|Any CPU
+		{801DEBD9-6B89-4CC7-A3B3-47C0ABA8C189}.Release|x86.Build.0 = Release|Any CPU
+		{40326587-923F-456A-9151-7E544FAA0A9F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{40326587-923F-456A-9151-7E544FAA0A9F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{40326587-923F-456A-9151-7E544FAA0A9F}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{40326587-923F-456A-9151-7E544FAA0A9F}.Debug|x64.Build.0 = Debug|Any CPU
+		{40326587-923F-456A-9151-7E544FAA0A9F}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{40326587-923F-456A-9151-7E544FAA0A9F}.Debug|x86.Build.0 = Debug|Any CPU
+		{40326587-923F-456A-9151-7E544FAA0A9F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{40326587-923F-456A-9151-7E544FAA0A9F}.Release|Any CPU.Build.0 = Release|Any CPU
+		{40326587-923F-456A-9151-7E544FAA0A9F}.Release|x64.ActiveCfg = Release|Any CPU
+		{40326587-923F-456A-9151-7E544FAA0A9F}.Release|x64.Build.0 = Release|Any CPU
+		{40326587-923F-456A-9151-7E544FAA0A9F}.Release|x86.ActiveCfg = Release|Any CPU
+		{40326587-923F-456A-9151-7E544FAA0A9F}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

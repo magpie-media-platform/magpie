@@ -31,7 +31,7 @@ const ui = path.join(runtime, "ui");
 fs.cpSync(builtUi, ui, { recursive: true });
 const extensions = path.join(runtime, "extensions");
 fs.mkdirSync(extensions);
-for (const id of ["Magpie.Extensions.Movies", "Magpie.Extensions.Tv"]) {
+for (const id of ["Magpie.Extensions.Movies", "Magpie.Extensions.Tv", "Magpie.Extensions.PlayablePosters"]) {
   fs.cpSync(
     path.join(workspace, "src", id, "bin/Release/netstandard2.1"),
     path.join(extensions, id, "lib/netstandard2.1"),
@@ -143,6 +143,11 @@ const server = http.createServer(async (request, response) => {
           title,
           year + "-01-01 00:00:00",
         );
+        if (title === "Alpha Movie") {
+          db.prepare(
+            "INSERT INTO metadata_preview (Id, MetadataContributionId, Ordinal, Kind, Title, Url, EmbedKind) VALUES (?, ?, 0, 'trailer', 'Alpha Trailer', 'https://www.youtube.com/watch?v=fixture', 'youtube')",
+          ).run(randomUUID().toUpperCase(), contributionId);
+        }
         db.prepare(
           "INSERT INTO content_hierarchyItem (Id, ContentType, CreatedAt, EffectiveMonitoring, EffectiveRootFolderId, LanguagePreferences, Level, MetadataContainerId, Name, Settings, Slug, Monitoring, ParentId) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         ).run(

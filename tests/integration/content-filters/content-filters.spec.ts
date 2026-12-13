@@ -237,3 +237,49 @@ test('Wanted preserves legacy child-level filters and parent scope on mobile', a
     await expect(page.locator('.content-lineage-title__segment:visible').filter({ hasText: 'Fixture Season' })).toBeVisible();
     await expect(page.locator('.content-lineage-title__segment:visible').filter({ hasText: 'Alpha Movie' })).toHaveCount(0);
 });
+
+test('gallery playback shares the poster with navigation and selection', async ({ page }) => {
+    // Arrange
+    await page.route('https://www.youtube-nocookie.com/**', route => route.fulfill({ contentType: 'text/html', body: '' }));
+    await page.goto('/library/all');
+    await page.getByRole('tab', { name: 'Gallery', exact: true }).click();
+    const tile = page.locator('.content-gallery-tile').filter({ hasText: 'Alpha Movie' });
+    const poster = tile.locator('.content-gallery-tile__poster');
+    const play = poster.getByRole('button', { name: 'Play Alpha Trailer' });
+    const stop = poster.getByRole('button', { name: 'Stop Alpha Trailer' });
+    const edge = { x: 12, y: 80 };
+
+    // Act
+    await poster.hover();
+    await play.click();
+    await page.mouse.move(0, 0);
+
+    // Assert
+    await expect(poster.locator('iframe')).toBeVisible();
+    expect(await stop.evaluate(button => getComputedStyle(button, '::after').visibility)).toBe('hidden');
+    await poster.hover({ position: edge });
+    expect(await stop.evaluate(button => getComputedStyle(button, '::after').visibility)).toBe('visible');
+    await poster.click({ position: edge });
+    await expect(play).toBeVisible();
+
+    await page.getByRole('button', { name: 'Select', exact: true }).click();
+    const selection = tile.getByRole('button', { name: 'Select Alpha Movie' });
+    await play.click();
+    await expect(selection).toHaveAttribute('aria-pressed', 'false');
+    await poster.click({ position: { x: 70, y: 12 } });
+    await expect(selection).toHaveAttribute('aria-pressed', 'true');
+    await expect(stop).toBeVisible();
+    await selection.click();
+    await expect(selection).toHaveAttribute('aria-pressed', 'false');
+    await expect(stop).toBeVisible();
+    await poster.click();
+    await expect(play).toBeVisible();
+    await expect(selection).toHaveAttribute('aria-pressed', 'false');
+    await poster.click({ position: edge });
+    await expect(selection).toHaveAttribute('aria-pressed', 'true');
+
+    await page.getByRole('button', { name: 'Select', exact: true }).click();
+    const destination = await poster.getByRole('link', { name: 'Open Alpha Movie' }).getAttribute('href');
+    await poster.click({ position: edge });
+    await expect(page).toHaveURL(destination!);
+});
