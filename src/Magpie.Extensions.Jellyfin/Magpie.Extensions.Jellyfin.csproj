@@ -19,6 +19,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Shared\MediaServers\MediaServerItemMatch.cs" Link="MediaServerItemMatch.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="Assets\**\*.js" />
   </ItemGroup>
 

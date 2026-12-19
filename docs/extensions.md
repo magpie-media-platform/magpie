@@ -14,7 +14,7 @@ A content type defines how a kind of media is organized and which files it accep
 
 ## Connecting services and inspecting files
 
-These connect Magpie to [services](administration/storage-and-services.md#service-roles). See [Cardigann](../src/Magpie.Extensions.Cardigann/README.md) for indexers, [qBittorrent](../src/Magpie.Extensions.Qbittorrent/README.md) for downloads, [Jellyfin](../src/Magpie.Extensions.Jellyfin/README.md) for a media server, and [MediaInfo (FFprobe)](../src/Magpie.Extensions.MediaInfo.FFProbe/README.md) for reading file details.
+These connect Magpie to [services](administration/storage-and-services.md#service-roles). See [Cardigann](../src/Magpie.Extensions.Cardigann/README.md) for indexers, [qBittorrent](../src/Magpie.Extensions.Qbittorrent/README.md) for downloads, [Jellyfin](../src/Magpie.Extensions.Jellyfin/README.md), [Plex](../src/Magpie.Extensions.Plex/README.md), and [Emby](../src/Magpie.Extensions.Emby/README.md) for media servers, and [MediaInfo (FFprobe)](../src/Magpie.Extensions.MediaInfo.FFProbe/README.md) for reading file details.
 
 To write your own, see the [developer guide](development/README.md#extensions).
 

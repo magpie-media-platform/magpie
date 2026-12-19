@@ -350,6 +350,7 @@ internal sealed class JellyfinMediaServerIntegration(
                 server,
                 parsed,
                 externalIds,
+                contentType,
                 title,
                 libraryId,
                 cancellationToken)
@@ -379,11 +380,12 @@ internal sealed class JellyfinMediaServerIntegration(
         MediaServer server,
         JellyfinSettings parsed,
         IReadOnlyDictionary<string, string> externalIds,
+        string contentType,
         string title,
         string? libraryId,
         CancellationToken cancellationToken)
     {
-        var cacheKey = BuildResolutionCacheKey(server.Id, parsed, externalIds, libraryId);
+        var cacheKey = BuildResolutionCacheKey(server.Id, parsed, externalIds, libraryId) + "|" + contentType;
         if (_resolutionCache.TryGet<DeepLinkLookupResult>(cacheKey, out var cached))
         {
             Telemetry.DeepLinkLookups.Add(
@@ -396,6 +398,13 @@ internal sealed class JellyfinMediaServerIntegration(
         var result = await _client
             .TryFindItemIdByExternalIdsAsync(parsed, externalIds, title, libraryId, cancellationToken)
             .ConfigureAwait(false);
+        if (result.Status == DeepLinkLookupStatus.NotFound && contentType == "tv" && !externalIds.ContainsKey("imdb"))
+        {
+            // A season can have another title in Jellyfin. It has no IMDb id.
+            result = await _client
+                .TryFindSeasonIdByExternalIdsAsync(parsed, externalIds, libraryId, cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         Telemetry.DeepLinkLookups.Add(
             1,

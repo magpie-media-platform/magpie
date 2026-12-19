@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Magpie.Extensions.Jellyfin.Models;
+using Magpie.Extensions.MediaServers;
 
 using Microsoft.Extensions.Logging;
 
@@ -273,6 +274,55 @@ internal sealed class JellyfinClient(
         {
             response.Dispose();
         }
+    }
+
+    public async Task<DeepLinkLookupResult> TryFindSeasonIdByExternalIdsAsync(
+        JellyfinSettings settings,
+        IReadOnlyDictionary<string, string> externalIds,
+        string? parentLibraryId,
+        CancellationToken cancellationToken)
+    {
+        var path = ItemsPath + "?recursive=true&fields=ProviderIds&includeItemTypes=Season";
+        if (!string.IsNullOrWhiteSpace(parentLibraryId))
+        {
+            path += "&parentId=" + Uri.EscapeDataString(parentLibraryId);
+        }
+
+        ItemsQueryResult? parsed;
+        try
+        {
+            using var request = CreateRequest(settings, HttpMethod.Get, path);
+            using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            parsed = JsonSerializer.Deserialize<ItemsQueryResult>(body, JsonOptions);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            _logger.LogDebug(ex, "The Jellyfin /Items request for the seasons failed.");
+            return new DeepLinkLookupResult(null, DeepLinkLookupStatus.LookupError);
+        }
+
+        var match = new MediaServerItemMatch();
+        foreach (var item in parsed?.Items ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(item.Id) || item.ProviderIds is null)
+            {
+                continue;
+            }
+
+            match.Consider(
+                item.Id,
+                item.Type,
+                externalIds,
+                source => item.ProviderIds.Where(entry => IsProviderKey(source, item.Type, entry.Key))
+                    .Select(entry => entry.Value),
+                ProviderIdValuesMatch);
+        }
+
+        return match.ItemId is null
+            ? new DeepLinkLookupResult(null, DeepLinkLookupStatus.NotFound)
+            : new DeepLinkLookupResult(match.ItemId, DeepLinkLookupStatus.Resolved);
     }
 
     private bool InterpretMutation(HttpResponseMessage response, string description)

@@ -539,6 +539,86 @@ public class JellyfinMediaServerIntegrationTests
         Assert.That(integration.ProviderType, Is.EqualTo("jellyfin"));
     }
 
+    [TestCase("tv", "tvdb", "30272", "http://jellyfin.local:8096/web/index.html#!/details?id=season-1")]
+    [TestCase("tv", "tvdb", "999", null)]
+    [TestCase("tv", "imdb", "tt1", null)]
+    [TestCase("movie", "tvdb", "30272", null)]
+    public async Task BuildItemDeepLinkAsync_FindsTheSeasonByItsIds_WhenItHasAnotherTitle(
+        string contentType,
+        string source,
+        string id,
+        string? expected)
+    {
+        // Arrange
+        using var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, "http://jellyfin.local:8096/Items")
+            .WithExactQueryString("recursive=true&fields=ProviderIds&searchTerm=Staffel%201")
+            .Respond("application/json", """{"Items":[]}""");
+        handler.When(HttpMethod.Get, "http://jellyfin.local:8096/Items")
+            .WithExactQueryString("recursive=true&fields=ProviderIds&includeItemTypes=Season")
+            .Respond(
+                "application/json",
+                """
+                {"Items":[
+                {"Id":"season-2","Type":"Season","ProviderIds":{"Tmdb":"3573","Tvdb":"40719"}},
+                {"Id":"season-1","Type":"Season","ProviderIds":{"Tmdb":"3572","Tvdb":"30272"}}]}
+                """);
+        var integration = new JellyfinMediaServerIntegration(
+            _cacheFactory,
+            NullLogger<JellyfinMediaServerIntegration>.Instance,
+            new JellyfinClient(new HttpClient(handler, false), NullLogger<JellyfinClient>.Instance));
+        var server = new MediaServer
+        {
+            Name = "Jellyfin",
+            ProviderType = "jellyfin",
+            Settings = new Dictionary<string, string>(ValidSettings)
+        };
+
+        // Act
+        var link = await integration.BuildItemDeepLinkAsync(
+            server,
+            new Dictionary<string, string> { ["tmdb"] = "3572", [source] = id },
+            contentType,
+            "/data/tv",
+            "Staffel 1").ConfigureAwait(false);
+
+        // Assert
+        Assert.That(link?.AbsoluteUri, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public async Task BuildItemDeepLinkAsync_GivesAMovieNoSeasonLink_WhenASeasonHasTheSameId()
+    {
+        // Arrange
+        _handler.When(HttpMethod.Get, "http://jellyfin.local:8096/Items")
+            .WithQueryString("includeItemTypes", "Season")
+            .Respond(
+                "application/json",
+                """{"Items":[{"Id":"season-1","Type":"Season","ProviderIds":{"Tmdb":"3572"}}]}""");
+        _handler.When(HttpMethod.Get, "http://jellyfin.local:8096/Items*")
+            .Respond("application/json", """{"Items":[]}""");
+        var server = new MediaServer
+        {
+            Name = "Jellyfin",
+            ProviderType = "jellyfin",
+            Settings = new Dictionary<string, string>(ValidSettings)
+        };
+        var ids = new Dictionary<string, string> { ["tmdb"] = "3572" };
+
+        // Act
+        var season = await _integration.BuildItemDeepLinkAsync(server, ids, "tv", "/data", "Staffel 1")
+            .ConfigureAwait(false);
+        var movie = await _integration.BuildItemDeepLinkAsync(server, ids, "movie", "/data", "Example")
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(season, Is.Not.Null);
+            Assert.That(movie, Is.Null);
+        }
+    }
+
     [Test]
     public async Task TryFindItemIdByExternalIdsAsync_ReturnsFirstItemId_WhenHappyPath()
     {

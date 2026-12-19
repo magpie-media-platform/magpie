@@ -27,4 +27,10 @@ internal interface IJellyfinClient
         string? title,
         string? parentLibraryId,
         CancellationToken cancellationToken);
+
+    Task<DeepLinkLookupResult> TryFindSeasonIdByExternalIdsAsync(
+        JellyfinSettings settings,
+        IReadOnlyDictionary<string, string> externalIds,
+        string? parentLibraryId,
+        CancellationToken cancellationToken);
 }

@@ -21,12 +21,14 @@ env:
   EXTENSION_PROJECTS: >-
     Magpie.Extensions.Books
     Magpie.Extensions.Cardigann
+    Magpie.Extensions.Emby
     Magpie.Extensions.Jellyfin
     Magpie.Extensions.MediaInfo.FFProbe
     Magpie.Extensions.Movies
     Magpie.Extensions.Music
     Magpie.Extensions.MusicBrainz
     Magpie.Extensions.OpenLibrary
+    Magpie.Extensions.Plex
     Magpie.Extensions.Qbittorrent
     Magpie.Extensions.Tmdb
     Magpie.Extensions.Tv

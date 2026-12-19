@@ -117,7 +117,7 @@ Meters `magpie.api` and `magpie.auth`.
 | --- | --- |
 | `magpie.extensions.tmdb`, `magpie.extensions.musicbrainz`, `magpie.extensions.openlibrary`, `magpie.extensions.wikidata` | `magpie.query.plans`, `magpie.query.plans_refused`, `magpie.query.requests`, and `magpie.query.cache` counters; `magpie.query.duration` histogram in milliseconds; `magpie.query.results` histogram of result counts |
 | `magpie.extensions.cardigann` | `magpie.cardigann.logins` and `magpie.cardigann.solves` counters |
-| `magpie.extensions.jellyfin` | `magpie.media_servers.deep_link_lookups` counter |
+| `magpie.extensions.emby`, `magpie.extensions.jellyfin`, `magpie.extensions.plex` | `magpie.media_servers.deep_link_lookups` counter |
 | `magpie.extensions.ffprobe` | `magpie.mediainfo.ffprobe.invocations` counter; `magpie.mediainfo.ffprobe.duration` histogram in milliseconds |
 
 The four metadata extensions use the same metric names, distinguished by meter.
