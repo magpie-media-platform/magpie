@@ -46,6 +46,13 @@ public interface IIndexerIntegration
     bool SupportsKeywordSearch { get; }
 
     /// <summary>
+    /// Checks whether the indexer covers any of the categories of a content type.
+    /// </summary>
+    /// <param name="categories">The indexer categories that the content type accepts</param>
+    /// <returns><see langword="true"/> when the indexer can hold releases of the content type</returns>
+    bool SupportsCategories(IReadOnlyList<string> categories) => true;
+
+    /// <summary>
     /// Searches the indexer for releases.
     /// </summary>
     /// <param name="request">The criteria of the release search</param>

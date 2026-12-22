@@ -210,4 +210,53 @@ public sealed class IntegrationHealthCheckJobTests
             _eventBus.Verify(b => b.PublishAsync(It.IsAny<MagpieEvent>(), It.IsAny<CancellationToken>()), Times.Never);
         }
     }
+
+    [TestCase(IntegrationHealthStatus.Degraded, 1)]
+    [TestCase(IntegrationHealthStatus.Quarantined, 0)]
+    public async Task ExecuteAsync_TestsStaleIndexerConnection_UnlessItIsQuarantined(
+        IntegrationHealthStatus status,
+        int expectedTests)
+    {
+        // Arrange
+        _indexerConnectionRepository
+            .Setup(r => r.ListAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new IndexerConnection { Name = "Tracker", Enabled = true, Status = status }]);
+        _indexerService
+            .Setup(s => s.TestConnectionAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<Guid>(),
+                It.IsAny<TimeSpan>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ConfigurationTestResult { Success = true, Message = "ok" });
+        var downloadClientService = new Mock<IDownloadClientService>();
+        downloadClientService.Setup(s => s.ListAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        var subject = new IntegrationHealthCheckJob(
+            _indexerConnectionRepository.Object,
+            _indexerService.Object,
+            downloadClientService.Object,
+            _mediaServerService.Object,
+            TimeProvider.System,
+            NullLogger<IntegrationHealthCheckJob>.Instance,
+            _progressReporter);
+        var jobContext = new JobContext(
+            ExecutionId: Guid.NewGuid(),
+            ScheduleTriggerId: null,
+            EventTriggerId: null,
+            ManualTriggerUserId: null,
+            ExecutionMode: JobExecutionMode.Queue,
+            Parameters: new Dictionary<string, string>(),
+            Event: null);
+
+        // Act
+        await subject.ExecuteAsync(jobContext).ConfigureAwait(false);
+
+        // Assert
+        _indexerService.Verify(
+            s => s.TestConnectionAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<Guid>(),
+                It.IsAny<TimeSpan>(),
+                It.IsAny<CancellationToken>()),
+            Times.Exactly(expectedTests));
+    }
 }

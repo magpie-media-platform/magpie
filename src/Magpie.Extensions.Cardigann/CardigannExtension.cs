@@ -65,6 +65,8 @@ public sealed class CardigannExtension : IExtensionLifecycle
             .AddUpstreamCooldown(request => request.Options.TryGetValue(
                 CardigannSessionManager.AuthenticationScopeKey,
                 out var scope) ? scope : null)
+            .AddHttpMessageHandler(services =>
+                new TrackerTimeoutHandler(services.GetRequiredService<TimeProvider>()))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
             {
                 UseCookies = false,

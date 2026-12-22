@@ -87,6 +87,12 @@ public sealed class CardigannSessionManagerTests
         "response":"<html><body><tr class=\"row\">Cool Release</tr></body></html>"}}
         """;
 
+    private static readonly object[] LoginNetworkFailures =
+    [
+        new object[] { new HttpRequestException("The connection was refused."), ConfigurationFailureKind.Fatal },
+        new object[] { new TaskCanceledException("The request timed out."), ConfigurationFailureKind.Transient },
+    ];
+
     private static readonly Uri BaseUri = new("https://tracker.test/");
 
     private static readonly Dictionary<string, object?> Variables = new()
@@ -338,6 +344,223 @@ public sealed class CardigannSessionManagerTests
         _resultParser.Verify(
             parser => parser.ExtractField(It.IsAny<IElement?>(), errorMessage, "login.error.message"),
             Times.Once);
+    }
+
+    [TestCase(SessionKey, "https://tracker.test/", "1234", "magpie-test", 59, false, 1)]
+    [TestCase(SessionKey, "https://tracker.test/", "1234", "magpie-test", 61, false, 2)]
+    [TestCase(SessionKey, "https://tracker.test/", "1234", "magpie-test", 1, true, 2)]
+    [TestCase(SessionKey, "https://tracker.test/", "5678", "magpie-test", 1, false, 2)]
+    [TestCase(SessionKey, "https://tracker.test/", "1234", "other-agent", 1, false, 2)]
+    [TestCase(SessionKey, "https://tracker.test/forum/", "1234", "magpie-test", 1, false, 2)]
+    [TestCase("priv@https://tracker.test#new", "https://tracker.test/", "1234", "magpie-test", 1, false, 2)]
+    public async Task EnsureLoggedInAsync_WaitsAnHour_WhenTheTrackerRejectedTheSameSettings(
+        string sessionKey,
+        string baseUrl,
+        string pin,
+        string userAgent,
+        int minutesLater,
+        bool forceRefresh,
+        int expectedLogins)
+    {
+        // Arrange
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var sessions = new CardigannSessionManager(
+            _clientFactory,
+            _resultParser.Object,
+            Mock.Of<ICloudflareSolver>(),
+            new CardigannSessionState(),
+            clock,
+            NullLogger<CardigannSessionManager>.Instance);
+        _http.When(HttpMethod.Get, "https://tracker.test/login.php").Respond("text/html", LoginPage);
+        var login = _http.When(HttpMethod.Post, "https://tracker.test/takelogin.php").Respond("text/html", "ok");
+        _http.When(HttpMethod.Get, "https://tracker.test/").Respond("text/html", LoginPage);
+        await sessions
+            .EnsureLoggedInAsync(
+                SessionKey,
+                _login,
+                BaseUri,
+                new Dictionary<string, object?> { [".Config.pin"] = "1234" },
+                cookieValue: null,
+                "magpie-test",
+                forceRefresh: false,
+                default)
+            .ConfigureAwait(false);
+        clock.Advance(TimeSpan.FromMinutes(minutesLater));
+
+        // Act
+        var outcome = await sessions
+            .EnsureLoggedInAsync(
+                sessionKey,
+                _login,
+                new Uri(baseUrl),
+                new Dictionary<string, object?> { [".Config.pin"] = pin },
+                cookieValue: null,
+                userAgent,
+                forceRefresh,
+                default)
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.FailureKind, Is.EqualTo(ConfigurationFailureKind.Auth));
+            Assert.That(_http.GetMatchCount(login), Is.EqualTo(expectedLogins));
+        }
+    }
+
+    [TestCase("5678", false, HttpStatusCode.OK)]
+    [TestCase("1234", true, HttpStatusCode.BadGateway)]
+    public async Task EnsureLoggedInAsync_KeepsWaiting_WhenAnotherLoginFailsInTheMeantime(
+        string pin,
+        bool forceRefresh,
+        HttpStatusCode testStatus)
+    {
+        // Arrange
+        var status = HttpStatusCode.OK;
+        _http.When(HttpMethod.Get, "https://tracker.test/login.php").Respond("text/html", LoginPage);
+        var login = _http.When(HttpMethod.Post, "https://tracker.test/takelogin.php").Respond("text/html", "ok");
+        _http
+            .When(HttpMethod.Get, "https://tracker.test/")
+            .Respond(_ => new HttpResponseMessage(status) { Content = new StringContent(LoginPage) });
+        await _sessions
+            .EnsureLoggedInAsync(
+                SessionKey,
+                _login,
+                BaseUri,
+                new Dictionary<string, object?> { [".Config.pin"] = "1234" },
+                cookieValue: null,
+                "magpie-test",
+                forceRefresh: false,
+                default)
+            .ConfigureAwait(false);
+        status = testStatus;
+        await _sessions
+            .EnsureLoggedInAsync(
+                SessionKey,
+                _login,
+                BaseUri,
+                new Dictionary<string, object?> { [".Config.pin"] = pin },
+                cookieValue: null,
+                "magpie-test",
+                forceRefresh,
+                default)
+            .ConfigureAwait(false);
+
+        // Act
+        var outcome = await _sessions
+            .EnsureLoggedInAsync(
+                SessionKey,
+                _login,
+                BaseUri,
+                new Dictionary<string, object?> { [".Config.pin"] = "1234" },
+                cookieValue: null,
+                "magpie-test",
+                forceRefresh: false,
+                default)
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.FailureKind, Is.EqualTo(ConfigurationFailureKind.Auth));
+            Assert.That(_http.GetMatchCount(login), Is.EqualTo(2));
+        }
+    }
+
+    [TestCase(502, 200, 200, "CF-RAY", ConfigurationFailureKind.Transient, 2)]
+    [TestCase(200, 502, 200, "CF-RAY", ConfigurationFailureKind.Transient, 2)]
+    [TestCase(200, 200, 502, "CF-RAY", ConfigurationFailureKind.Transient, 2)]
+    [TestCase(200, 200, 403, "cf-mitigated", ConfigurationFailureKind.Fatal, 2)]
+    [TestCase(200, 200, 403, "CF-RAY", ConfigurationFailureKind.Auth, 1)]
+    public async Task EnsureLoggedInAsync_LogsInAgain_OnlyWhenAnOutageOrAChallengeStoppedTheLogin(
+        int loginPageStatus,
+        int loginStatus,
+        int testStatus,
+        string cloudflareHeader,
+        ConfigurationFailureKind expectedFailureKind,
+        int expectedLogins)
+    {
+        // Arrange
+        var sessions = new CardigannSessionManager(
+            _clientFactory,
+            _resultParser.Object,
+            Mock.Of<ICloudflareSolver>(),
+            new CardigannSessionState(),
+            TimeProvider.System,
+            NullLogger<CardigannSessionManager>.Instance);
+        _http
+            .When(HttpMethod.Get, "https://tracker.test/login.php")
+            .Respond((HttpStatusCode)loginPageStatus, "text/html", LoginPage);
+        var login = _http
+            .When(HttpMethod.Post, "https://tracker.test/takelogin.php")
+            .Respond((HttpStatusCode)loginStatus, "text/html", "ok");
+        _http
+            .When(HttpMethod.Get, "https://tracker.test/")
+            .Respond((HttpStatusCode)testStatus, [new(cloudflareHeader, "7a1b2c3d")], "text/html", LoginPage);
+        await sessions
+            .EnsureLoggedInAsync(SessionKey, _login, BaseUri, Variables, null, "magpie-test", false, default)
+            .ConfigureAwait(false);
+
+        // Act
+        var outcome = await sessions
+            .EnsureLoggedInAsync(SessionKey, _login, BaseUri, Variables, null, "magpie-test", false, default)
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.FailureKind, Is.EqualTo(expectedFailureKind));
+            Assert.That(_http.GetMatchCount(login), Is.EqualTo(expectedLogins));
+        }
+    }
+
+    [Test]
+    public async Task EnsureLoggedInAsync_LogsInAgain_WhenTheSolverFetchedTheTestPage()
+    {
+        // Arrange
+        _http.When(HttpMethod.Get, "https://tracker.test/login.php").Respond("text/html", LoginPage);
+        var login = _http.When(HttpMethod.Post, "https://tracker.test/takelogin.php").Respond("text/html", "ok");
+        _http
+            .When(HttpMethod.Get, "https://tracker.test/")
+            .Respond(HttpStatusCode.Forbidden, [new("cf-mitigated", "challenge")], "text/html", ChallengePage);
+        _http
+            .When(HttpMethod.Post, "http://solver.test:8191/v1")
+            .Respond("application/json", SolvedPageWithoutCookiesResponse);
+        await _sessions
+            .EnsureLoggedInAsync(SessionKey, _login, BaseUri, Variables, null, "magpie-test", false, default)
+            .ConfigureAwait(false);
+
+        // Act
+        var outcome = await _sessions
+            .EnsureLoggedInAsync(SessionKey, _login, BaseUri, Variables, null, "magpie-test", false, default)
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.FailureKind, Is.EqualTo(ConfigurationFailureKind.Fatal));
+            Assert.That(_http.GetMatchCount(login), Is.EqualTo(2));
+        }
+    }
+
+    [Test]
+    public async Task EnsureLoggedInAsync_LogsInAgain_WhenTheTrackerCouldNotBeReached()
+    {
+        // Arrange
+        var login = _http
+            .When(HttpMethod.Get, "https://tracker.test/login.php")
+            .Throw(new HttpRequestException("The connection was refused."));
+        await _sessions
+            .EnsureLoggedInAsync(SessionKey, _login, BaseUri, Variables, null, "magpie-test", false, default)
+            .ConfigureAwait(false);
+
+        // Act
+        await _sessions
+            .EnsureLoggedInAsync(SessionKey, _login, BaseUri, Variables, null, "magpie-test", false, default)
+            .ConfigureAwait(false);
+
+        // Assert
+        Assert.That(_http.GetMatchCount(login), Is.EqualTo(2));
     }
 
     [Test]
@@ -2707,6 +2930,28 @@ public sealed class CardigannSessionManagerTests
         }
     }
 
+    [TestCaseSource(nameof(LoginNetworkFailures))]
+    public async Task EnsureLoggedInAsync_ReportsAnUnreachableTracker_WhenTheLoginRequestFails(
+        Exception failure,
+        ConfigurationFailureKind expectedFailureKind)
+    {
+        // Arrange
+        _http.When("https://tracker.test/*").Throw(failure);
+
+        // Act
+        var outcome = await _sessions
+            .EnsureLoggedInAsync(SessionKey, _login, BaseUri, Variables, null, "ua", forceRefresh: false, default)
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.Success, Is.False);
+            Assert.That(outcome.Unreachable, Is.True);
+            Assert.That(outcome.FailureKind, Is.EqualTo(expectedFailureKind));
+        }
+    }
+
     [Test]
     public async Task TestConnectionAsync_ReturnsFatal_WhenTheTrackerCannotBeReached()
     {
@@ -2769,6 +3014,69 @@ public sealed class CardigannSessionManagerTests
             Assert.That(result.Message, Is.EqualTo(
                 "Cloudflare protection detected at https://tracker.test/: HTTP 403 with CF headers"));
         }
+    }
+
+    [Test]
+    public async Task RegisterServices_WaitsOutARateLimit_WhenTheTrackerNamesNoTime()
+    {
+        // Arrange
+        var time = new FakeTimeProvider();
+        _http.Expect("https://tracker.test/").Respond(HttpStatusCode.TooManyRequests);
+        _http.Expect("https://tracker.test/").Respond(HttpStatusCode.OK);
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(time);
+        services.AddSingleton(new HttpOptions { Timeout = TimeSpan.FromSeconds(60) });
+        new CardigannExtension().RegisterServices(services);
+        services.AddHttpClient("magpie.cardigann").ConfigurePrimaryHttpMessageHandler(() => _http);
+        using var provider = services.BuildServiceProvider();
+        using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient("magpie.cardigann");
+        var request = client.GetAsync(BaseUri);
+
+        // Act
+        for (var second = 0; second < 45 && !request.IsCompleted; second++)
+        {
+            await Task.Delay(10).ConfigureAwait(false);
+            time.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        using var response = await request.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+
+        // Assert
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void RegisterServices_StopsARequestAfterThirtySeconds_WhenTheTrackerDoesNotFinish(bool sendsHeaders)
+    {
+        // Arrange
+        var time = new FakeTimeProvider();
+        using var body = new System.IO.Pipelines.Pipe().Reader.AsStream();
+        _http.When("https://tracker.test/").Respond(async (HttpRequestMessage _) =>
+        {
+            if (!sendsHeaders)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan).ConfigureAwait(false);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(body) };
+        });
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(time);
+        services.AddSingleton(new HttpOptions { Timeout = TimeSpan.FromSeconds(60) });
+        new CardigannExtension().RegisterServices(services);
+        services.AddHttpClient("magpie.cardigann").ConfigurePrimaryHttpMessageHandler(() => _http);
+        using var provider = services.BuildServiceProvider();
+        using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient("magpie.cardigann");
+        var request = client.GetAsync(BaseUri);
+
+        // Act
+        time.Advance(TimeSpan.FromSeconds(30));
+
+        // Assert
+        Assert.That(
+            async () => await request.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false),
+            Throws.InstanceOf<TaskCanceledException>());
     }
 
     [TestCase(30)]

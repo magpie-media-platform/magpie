@@ -9,4 +9,6 @@ internal sealed record CardigannLoginOutcome
     public string? Message { get; init; }
 
     public ConfigurationFailureKind FailureKind { get; init; }
+
+    public bool Unreachable { get; init; }
 }

@@ -151,7 +151,7 @@ public sealed class JobRegistryTests
     }
 
     [TestCase(0, false, "The concurrency limit of job type magpie.test.limited is less than 1.")]
-    [TestCase(1, true, "Job type magpie.test.limited has a concurrency limit and supports immediate runs.")]
+    [TestCase(1, true, "Job type magpie.test.limited has a cluster concurrency limit and supports immediate runs.")]
     public void Constructor_Throws_WhenTheDeclaredConcurrencyLimitIsNotValid(
         int max,
         bool supportsImmediate,
@@ -165,7 +165,7 @@ public sealed class JobRegistryTests
             Category = "Test",
             Scope = JobScope.System,
             SupportsImmediate = supportsImmediate,
-            ConcurrencyLimit = new() { Max = max, PerNode = true },
+            ConcurrencyLimit = new() { Max = max, PerNode = false },
         };
 
         // Act

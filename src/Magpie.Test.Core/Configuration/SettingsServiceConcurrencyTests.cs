@@ -623,7 +623,7 @@ public sealed class SettingsServiceConcurrencyTests
             new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)),
             NullLogger<ReleaseSearchQueryExecutor>.Instance,
             Mock.Of<IReleaseEvaluationService>(),
-            Mock.Of<ICacheFactory>(),
+            new MemoryCacheFactory(new MemoryCacheStore(TimeProvider.System)),
             [],
             new SearchOptions());
 

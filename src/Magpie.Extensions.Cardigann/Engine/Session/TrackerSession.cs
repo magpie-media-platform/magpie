@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Threading;
 
@@ -34,6 +35,8 @@ internal sealed class TrackerSession
     public int Generation => Volatile.Read(ref _generation);
 
     public CookieContainer Cookies { get; set; } = new();
+
+    public Dictionary<string, (CardigannLoginOutcome Outcome, DateTimeOffset RetryAt)> RejectedLogins { get; } = [];
 
     public SolverQueue ClearanceGate { get; } = new() { WaitForBackground = true };
 

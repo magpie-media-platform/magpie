@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Magpie.Abstractions;
 using Magpie.Abstractions.Releases;
 using Magpie.Abstractions.Repositories;
+using Magpie.Core.Caching;
 using Magpie.Core;
 using Magpie.Core.Config;
 using Magpie.Core.Releases;
@@ -248,6 +249,181 @@ public sealed class IndexerServiceTests
                     connection.Enabled &&
                     connection.Settings["apiKey"] == "test-key"),
                 _userId,
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [TestCase(IntegrationHealthStatus.Quarantined, true, IntegrationHealthStatus.Unknown, 0)]
+    [TestCase(IntegrationHealthStatus.Quarantined, false, null, null)]
+    [TestCase(IntegrationHealthStatus.Unhealthy, true, null, null)]
+    public async Task PatchConnectionAsync_ResetsTheHealth_WhenAQuarantinedConnectionGetsNewSettings(
+        IntegrationHealthStatus status,
+        bool changesSettings,
+        IntegrationHealthStatus? expectedStatus,
+        int? expectedConsecutiveFailures)
+    {
+        // Arrange
+        var connection = new IndexerConnection
+        {
+            Id = Guid.NewGuid(),
+            IndexerId = Guid.NewGuid(),
+            Name = "Tracker",
+            Status = status,
+            ConsecutiveFailures = 8,
+        };
+        _indexerConnectionRepository
+            .Setup(repository => repository.GetByIdAsync(connection.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(connection);
+        var patch = new IndexerConnectionPatch
+        {
+            Name = new() { Value = "Renamed" },
+            Settings = changesSettings ? new() { Update = new() { ["apiKey"] = "new-key" } } : null,
+        };
+        var saved = new IndexerConnectionPatch();
+        _indexerRepository
+            .Setup(repository => repository.PatchConnectionAsync(
+                It.IsAny<IndexerConnectionPatch>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<CancellationToken>()))
+            .Callback((IndexerConnectionPatch value, Guid? _, CancellationToken _) => saved = value)
+            .ReturnsAsync(true);
+
+        // Act
+        await _subject.PatchConnectionAsync(connection.IndexerId, connection.Id, patch, _userId).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(saved.Id, Is.EqualTo(connection.Id));
+            Assert.That(saved.Settings, Is.EqualTo(patch.Settings));
+            Assert.That(saved.Status?.Value, Is.EqualTo(expectedStatus));
+            Assert.That(saved.ConsecutiveFailures?.Value, Is.EqualTo(expectedConsecutiveFailures));
+            Assert.That(saved.LastError is null, Is.EqualTo(expectedStatus is null));
+        }
+    }
+
+    [TestCase(
+        ConfigurationFailureKind.None,
+        IntegrationHealthStatus.Quarantined,
+        3,
+        IntegrationHealthStatus.Quarantined,
+        4)]
+    [TestCase(
+        ConfigurationFailureKind.Transient,
+        IntegrationHealthStatus.Quarantined,
+        3,
+        IntegrationHealthStatus.Quarantined,
+        4)]
+    [TestCase(
+        ConfigurationFailureKind.Auth,
+        IntegrationHealthStatus.Quarantined,
+        3,
+        IntegrationHealthStatus.Unhealthy,
+        4)]
+    [TestCase(
+        ConfigurationFailureKind.Transient,
+        IntegrationHealthStatus.Degraded,
+        1,
+        IntegrationHealthStatus.Degraded,
+        2)]
+    [TestCase(
+        ConfigurationFailureKind.Transient,
+        IntegrationHealthStatus.Degraded,
+        2,
+        IntegrationHealthStatus.Quarantined,
+        3)]
+    [TestCase(
+        ConfigurationFailureKind.Transient,
+        IntegrationHealthStatus.Unhealthy,
+        1,
+        IntegrationHealthStatus.Unhealthy,
+        2)]
+    public async Task TestConnectionAsync_RecordsTheStatus_WhenTheTestFails(
+        ConfigurationFailureKind failureKind,
+        IntegrationHealthStatus status,
+        int consecutiveFailures,
+        IntegrationHealthStatus expectedStatus,
+        int expectedConsecutiveFailures)
+    {
+        // Arrange
+        var indexer = new Indexer
+        {
+            Id = Guid.NewGuid(),
+            Name = "Tracker",
+            ProviderType = "tracker",
+            DefinitionType = "cardigann",
+            SchemaData = "{}",
+        };
+        var connection = new IndexerConnection
+        {
+            Id = Guid.NewGuid(),
+            IndexerId = indexer.Id,
+            Name = "Tracker",
+            Status = status,
+            ConsecutiveFailures = consecutiveFailures,
+        };
+        _indexerRepository
+            .Setup(repository => repository.GetByIdAsync(indexer.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(indexer);
+        _indexerConnectionRepository
+            .Setup(repository => repository.GetByIdAsync(connection.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(connection);
+        var integration = new Mock<IIndexerIntegration>();
+        integration
+            .Setup(value => value.TestConnectionAsync(
+                It.IsAny<IReadOnlyDictionary<string, string>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ConfigurationTestResult
+            {
+                Success = false,
+                Message = "The indexer did not answer.",
+                FailureKind = failureKind,
+            });
+        _runtimeIndexerFactory.Setup(factory => factory.Create(indexer)).Returns(integration.Object);
+
+        // Act
+        await _subject.TestConnectionAsync(indexer.Id, connection.Id).ConfigureAwait(false);
+
+        // Assert
+        _indexerRepository.Verify(
+            repository => repository.PatchConnectionAsync(
+                It.Is<IndexerConnectionPatch>(saved =>
+                    saved.Status!.Value == expectedStatus &&
+                    saved.ConsecutiveFailures!.Value == expectedConsecutiveFailures),
+                null,
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Test]
+    public async Task TestConnectionAsync_EndsTheQuarantine_WhenTheTestSucceeds()
+    {
+        // Arrange
+        var indexer = new Indexer { Id = Guid.NewGuid(), Name = "Tracker", ProviderType = "provider-a" };
+        var connection = new IndexerConnection
+        {
+            Id = Guid.NewGuid(),
+            IndexerId = indexer.Id,
+            Name = "Tracker",
+            Status = IntegrationHealthStatus.Quarantined,
+            ConsecutiveFailures = 3,
+        };
+        _indexerRepository
+            .Setup(repository => repository.GetByIdAsync(indexer.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(indexer);
+        _indexerConnectionRepository
+            .Setup(repository => repository.GetByIdAsync(connection.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(connection);
+
+        // Act
+        await _subject.TestConnectionAsync(indexer.Id, connection.Id).ConfigureAwait(false);
+
+        // Assert
+        _indexerRepository.Verify(
+            repository => repository.PatchConnectionAsync(
+                It.Is<IndexerConnectionPatch>(saved =>
+                    saved.Status!.Value == IntegrationHealthStatus.Healthy && saved.ConsecutiveFailures!.Value == 0),
+                null,
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -1271,7 +1447,7 @@ public sealed class IndexerServiceTests
                 TimeProvider.System,
                 NullLogger<ReleaseSearchQueryExecutor>.Instance,
             releaseEvaluationService: Mock.Of<IReleaseEvaluationService>(),
-            cacheFactory: Mock.Of<ICacheFactory>(),
+            cacheFactory: new MemoryCacheFactory(new MemoryCacheStore(TimeProvider.System)),
             releaseComparers: [],
             searchOptions: new SearchOptions());
 

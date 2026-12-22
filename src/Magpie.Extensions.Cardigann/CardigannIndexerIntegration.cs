@@ -206,6 +206,9 @@ internal sealed class CardigannIndexerIntegration(
         return new Uri(uri.AbsoluteUri + "/", UriKind.Absolute);
     }
 
+    public bool SupportsCategories(IReadOnlyList<string> categories) =>
+        ResolveNativeCategories(categories) is not null;
+
     public async Task<IEnumerable<Release>> SearchAsync(
         ReleaseSearchRequest request,
         IReadOnlyDictionary<string, string> settings,
@@ -762,7 +765,9 @@ internal sealed class CardigannIndexerIntegration(
 
         if (throwOnFailure && !outcome.Success)
         {
-            throw new CardigannAuthenticationException("Cardigann tracker login failed.");
+            throw outcome.Unreachable
+                ? new TimeoutException("Cardigann could not reach the tracker to log in.")
+                : new CardigannAuthenticationException("Cardigann tracker login failed.");
         }
 
         return outcome;

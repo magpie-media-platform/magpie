@@ -27,8 +27,10 @@ internal sealed class ReleaseSearchItemJob(
         SupportedTriggerModes = [JobTriggerMode.Manual, JobTriggerMode.Schedule, JobTriggerMode.Event],
         RequesterTriggerModes = [JobTriggerMode.Schedule, JobTriggerMode.Event],
         ConcurrencyScope = ConcurrencyScope.PerTarget,
+        ConcurrencyLimit = new() { Max = 8, PerNode = true },
         LockPartitionFields = [MagpieJobs.Parameters.ContentHierarchyItemId],
         CoalesceTrueWinsFields = [MagpieJobs.Parameters.Force],
+        CoalesceWideningFields = [MagpieJobs.Parameters.SearchKind],
         Parameters =
         [
             new(

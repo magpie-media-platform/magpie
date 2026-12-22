@@ -4,7 +4,7 @@
 
 An indexer integration turns a Magpie [release search](../../using/search-and-download.md) into requests to an [external indexer](../../administration/storage-and-services.md#service-roles) and returns downloadable release candidates. Magpie picks the [download client](download-clients.md) and imports the files. Implement `IIndexerIntegration` to support a service directly. If an external catalog supplies many indexer definitions, use an [indexer feed](indexer-feeds.md) with a [runtime factory](runtime-indexers.md) instead.
 
-The integration declares a stable `ProviderType`, a display name, a [settings schema](settings.md), supported [content types](media-types.md), and [search capabilities](#declaring-only-executable-searches). Magpie stores configured connections separately and passes the selected connection's settings with a `ReleaseSearchRequest` at search time. `SupportedContentTypes` applies only to feed-supplied definitions with the same provider type. A connection created directly stores no content types and receives every search, so use `SearchFacets` to refuse what the source cannot serve.
+The integration declares a stable `ProviderType`, a display name, a [settings schema](settings.md), supported [content types](media-types.md), and [search capabilities](#declaring-only-executable-searches). Magpie stores configured connections separately and passes the selected connection's settings with a `ReleaseSearchRequest` at search time. `SupportedContentTypes` applies only to feed-supplied definitions with the same provider type. A connection created directly stores no content types and receives every search, so use `SearchFacets` to reject unsupported queries and override `SupportsCategories` when the source does not cover a content type's categories.
 
 One [scoped](../using-built-in-services.md#service-lifetime-and-ownership) integration can receive concurrent calls for different connections. Read credentials and endpoints from each call's settings, because credentials in mutable instance fields can leak between accounts. Register the class in [`IExtension.RegisterServices`](../../reference/extensions.md#entry-point):
 
@@ -32,7 +32,9 @@ Match these to the source's real API and your translation. An [identity source](
 
 ## Returning releases and distinguishing failure
 
-Map a response to `Release` values with the reported title, protocol, stable external identity, and known size. Set `InfoUrl` to the payload link, a magnet URI or an http or https URL, which download clients read. Return an empty sequence for a successful search with no candidates, and throw for authentication, transport, or parsing failures. Magpie then marks the connection `Degraded` and skips it for the rest of that search. An empty result on failure looks like a source with nothing to offer.
+Map a response to `Release` values with the reported title, protocol, stable external identity, and known size. Set `InfoUrl` to the payload link, a magnet URI or an http or https URL, which download clients read. Return an empty sequence for a successful search with no candidates, and throw for authentication, transport, or parsing failures. An empty result on failure looks like a source with nothing to offer.
+
+When a search throws, Magpie marks the connection `Degraded`. For reachability errors (`TimeoutException`, `OperationCanceledException`, or an `HttpRequestException` with `HttpRequestError.ConnectionError` or `HttpRequestError.NameResolutionError`), Magpie also skips the connection for the rest of that search. After 3 consecutive failures (with search failures counted at most once every 5 minutes), or when at least 90% of 10 or more searches within 10 minutes fail, Magpie marks the connection `Quarantined` and [backs off before retrying it](../../administration/storage-and-services.md#connecting-a-service).
 
 ## Reporting test failures
 
@@ -41,9 +43,9 @@ Map a response to `Release` values with the reported title, protocol, stable ext
 | `FailureKind` | Result |
 | --- | --- |
 | `Auth`, `NotFound`, or `Fatal` | Magpie marks the connection `Unhealthy`. |
-| `Transient` | Magpie marks the connection `Degraded`, and `Unhealthy` after 3 consecutive failed tests. |
+| `Transient` | Magpie marks the connection `Degraded`, or `Quarantined` after 3 consecutive failed searches or tests. |
 
-Use `Transient` for failures that can clear without a configuration change. Magpie skips an `Unhealthy` connection in searches until a test succeeds, and a successful test marks it `Healthy`. Download clients and media servers follow the same rules. Optional [`IValidatesIntegrationSettings`](../../reference/extensions.md#optional-capabilities) can reject bad settings before any network work.
+Use `Transient` for failures that can clear without a configuration change. Magpie skips an `Unhealthy` connection in searches until a test succeeds, and a successful test marks it `Healthy`. Download clients and media servers follow the same rules, except 3 consecutive transient failures mark them `Unhealthy` instead of `Quarantined`. Optional [`IValidatesIntegrationSettings`](../../reference/extensions.md#optional-capabilities) can reject bad settings before any network work.
 
 ## Fetching protected payloads
 

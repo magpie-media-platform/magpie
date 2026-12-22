@@ -648,6 +648,32 @@ internal sealed class IndexerRepository(
     }
 
     /// <inheritdoc />
+    public async Task<bool> TryClaimConnectionCheckAsync(
+        Guid connectionId,
+        DateTime? expectedLastChecked,
+        DateTime newLastChecked,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var updated = await context.IndexerConnections
+                .Where(c => c.Id == connectionId && c.LastChecked == expectedLastChecked)
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.LastChecked, newLastChecked), cancellationToken)
+                .ConfigureAwait(false);
+
+            return updated > 0;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(
+                ex,
+                "The indexer repository failed to claim the next check of indexer connection {IndexerConnectionId}.",
+                connectionId);
+            throw;
+        }
+    }
+
+    /// <inheritdoc />
     public async Task<bool> DeleteConnectionAsync(
         Guid connectionId,
         Guid? deletedByUserId,

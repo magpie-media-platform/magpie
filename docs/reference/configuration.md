@@ -62,7 +62,7 @@ Duration values use `[d.]hh:mm:ss`.
 | --- | --- | --- |
 | `Jobs:PoolSize` | `50` | [Job](../administration/jobs-and-automation.md#jobs-and-executions) worker count. Magpie raises a value below 5 to 5. The value `0` does not stop jobs. |
 | `Jobs:JobTypes` | Empty list: all job types | Job types that this node runs. |
-| `Jobs:ConcurrencyLimits` | Empty | Maximum number of concurrent executions, keyed by job type. It applies only to a job type whose specification declares a concurrency limit. No built-in job declares one. Magpie rejects a value below 1. |
+| `Jobs:ConcurrencyLimits` | Empty | Maximum number of concurrent executions, keyed by job type. It applies only to a job type whose specification declares a concurrency limit. The built-in `ReleaseSearchItem` job runs 8 queued searches at once on each node. A search that a user starts immediately does not count. Magpie rejects a value below 1. |
 | `Jobs:MlfqQuanta` | Four unset entries | Timing overrides for each [job scheduler level](#scheduler-levels). |
 | `Jobs:RunningStaleCutoff` | `00:03:00` | Heartbeat age at which a running execution becomes stale. |
 | `Jobs:StaleJobCleanupInterval` | `01:00:00` | Interval between cleanups of stale executions. |

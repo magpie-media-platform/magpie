@@ -131,6 +131,46 @@ public sealed class IndexerRepositoryTests
     }
 
     [Test]
+    public async Task TryClaimConnectionCheckAsync_LetsOneCallWin_WhenTwoExpectTheSameCheck()
+    {
+        // Arrange
+        var lastChecked = new DateTime(2026, 9, 8, 11, 0, 0, DateTimeKind.Utc);
+        var firstClaim = new DateTime(2026, 9, 8, 12, 0, 0, DateTimeKind.Utc);
+        var secondClaim = new DateTime(2026, 9, 8, 12, 0, 1, DateTimeKind.Utc);
+        var indexer = new Indexer { ProviderType = "newznab", Name = "TestIndexer", CreatedAt = lastChecked };
+        _context.Indexers.Add(indexer);
+        var connection = new IndexerConnection
+        {
+            IndexerId = indexer.Id,
+            Name = "Connection",
+            LastChecked = lastChecked,
+            CreatedAt = lastChecked,
+        };
+        _context.IndexerConnections.Add(connection);
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+
+        // Act
+        var first = await _subject
+            .TryClaimConnectionCheckAsync(connection.Id, lastChecked, firstClaim)
+            .ConfigureAwait(false);
+        var second = await _subject
+            .TryClaimConnectionCheckAsync(connection.Id, lastChecked, secondClaim)
+            .ConfigureAwait(false);
+
+        // Assert
+        var stored = await _context.IndexerConnections
+            .AsNoTracking()
+            .SingleAsync(value => value.Id == connection.Id)
+            .ConfigureAwait(false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first, Is.True);
+            Assert.That(second, Is.False);
+            Assert.That(stored.LastChecked, Is.EqualTo(firstClaim));
+        }
+    }
+
+    [Test]
     public async Task GetByIdAsync_ReturnsNull_WhenNotExists()
     {
         // Act

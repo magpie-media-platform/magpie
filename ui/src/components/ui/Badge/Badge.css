@@ -85,6 +85,15 @@
         }
     }
 
+    .badge--quarantined {
+        background-color: color-mix(in srgb, var(--status-degraded) 20%, transparent);
+        color: var(--status-degraded);
+
+        & .badge__dot {
+            background-color: var(--status-degraded);
+        }
+    }
+
     .badge--missing {
         background-color: color-mix(in srgb, var(--fulfillment-missing) 20%, transparent);
         color: var(--fulfillment-missing);

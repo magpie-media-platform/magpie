@@ -34,7 +34,7 @@ A loaded extension is not a configured integration. A download-client extension,
 
 For metadata, search for a known title with the right [content type](../using/collection.md#content-types-and-hierarchy) and check the provider's credentials, language or region, and coverage. See [Metadata](metadata.md).
 
-For releases, look at the indexer's connection test and the actual result list. Title matching, [quality rules](storage-and-services.md#quality-choices), exclusions, or download-client compatibility can reject results, and the rejection reason says which. An Unhealthy indexer is skipped until a test succeeds (see [connection status](storage-and-services.md#connecting-a-service)).
+For releases, look at the indexer's connection test and the actual result list. Title matching, [quality rules](storage-and-services.md#quality-choices), exclusions, or download-client compatibility can reject results, and the rejection reason says which. Magpie skips an Unhealthy indexer until a test succeeds, and a Quarantined indexer until its cooldown expires (see [connection status](storage-and-services.md#connecting-a-service)).
 
 For repeated automatic searches, look at [monitoring](../using/monitoring-and-wishlists.md#setting-monitoring), the quality list, existing files, and the search job history. The [minimum search age and coalescing window](../reference/configuration.md#background-work) can defer work. See [Search and downloads](../using/search-and-download.md) and [Jobs](jobs-and-automation.md).
 

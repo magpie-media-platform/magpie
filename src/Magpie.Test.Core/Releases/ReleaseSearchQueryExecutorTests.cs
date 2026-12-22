@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Linq;
+using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -37,6 +38,14 @@ namespace Magpie.Test.Core.Releases;
 [NonParallelizable]
 public sealed class ReleaseSearchQueryExecutorTests
 {
+    private static readonly object[] SearchFailures =
+    [
+        new object[] { new TaskCanceledException("The request timed out."), new[] { "first", "second" } },
+        new object[] { new HttpRequestException(HttpRequestError.ConnectionError), new[] { "first", "second" } },
+        new object[] { new HttpRequestException(HttpRequestError.NameResolutionError), new[] { "first", "second" } },
+        new object[] { new HttpRequestException("HTTP 500"), new[] { "first", "second", "third" } },
+    ];
+
     private Mock<IIndexerRepository> _indexers = null!;
     private Mock<IIndexerConnectionRepository> _indexerConnections = null!;
     private Mock<IEventBus> _eventBus = null!;
@@ -83,6 +92,10 @@ public sealed class ReleaseSearchQueryExecutorTests
                 },
             ]);
 
+        _indexerConnections
+            .Setup(repository => repository.GetByIdAsync(_connectionId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new IndexerConnection { Id = _connectionId, IndexerId = _indexerId, Name = "Test" });
+
         _eventBus = new Mock<IEventBus>();
         _indexers
             .Setup(repository => repository.PatchConnectionAsync(
@@ -92,6 +105,9 @@ public sealed class ReleaseSearchQueryExecutorTests
             .ReturnsAsync(true);
 
         _indexerIntegration = new Mock<IIndexerIntegration>();
+        _indexerIntegration
+            .Setup(integration => integration.SupportsCategories(It.IsAny<IReadOnlyList<string>>()))
+            .Returns(true);
         _indexerIntegration
             .SetupGet(integration => integration.ProviderType)
             .Returns("test-indexer");
@@ -136,7 +152,7 @@ public sealed class ReleaseSearchQueryExecutorTests
             TimeProvider.System,
             NullLogger<ReleaseSearchQueryExecutor>.Instance,
             _releaseEvaluation.Object,
-            cacheFactory: Mock.Of<ICacheFactory>(),
+            cacheFactory: new MemoryCacheFactory(new MemoryCacheStore(TimeProvider.System)),
             releaseComparers: [],
             searchOptions: new SearchOptions());
     }
@@ -687,6 +703,9 @@ public sealed class ReleaseSearchQueryExecutorTests
             });
         var healthyIndexerIntegration = new Mock<IIndexerIntegration>();
         healthyIndexerIntegration
+            .Setup(integration => integration.SupportsCategories(It.IsAny<IReadOnlyList<string>>()))
+            .Returns(true);
+        healthyIndexerIntegration
             .SetupGet(integration => integration.ProviderType)
             .Returns("healthy-indexer");
         healthyIndexerIntegration
@@ -719,7 +738,7 @@ public sealed class ReleaseSearchQueryExecutorTests
             TimeProvider.System,
             NullLogger<ReleaseSearchQueryExecutor>.Instance,
             releaseEvaluationService: Mock.Of<IReleaseEvaluationService>(),
-            cacheFactory: Mock.Of<ICacheFactory>(),
+            cacheFactory: new MemoryCacheFactory(new MemoryCacheStore(TimeProvider.System)),
             releaseComparers: [],
             searchOptions: new SearchOptions());
         var phases = new[]
@@ -2043,7 +2062,7 @@ public sealed class ReleaseSearchQueryExecutorTests
             TimeProvider.System,
             NullLogger<ReleaseSearchQueryExecutor>.Instance,
             _releaseEvaluation.Object,
-            Mock.Of<ICacheFactory>(),
+            new MemoryCacheFactory(new MemoryCacheStore(TimeProvider.System)),
             [comparer.Object],
             searchOptions: new SearchOptions());
         var routes = new[]
@@ -2846,6 +2865,90 @@ public sealed class ReleaseSearchQueryExecutorTests
         }
     }
 
+    [TestCaseSource(nameof(SearchFailures))]
+    public async Task ExecutePlanAsync_SkipsTheRemainingKeywordRequests_OnlyWhenTheIndexerCannotBeReached(
+        Exception failure,
+        string[] expectedTitles)
+    {
+        // Arrange
+        var titles = new List<string?>();
+        _indexerIntegration
+            .Setup(integration => integration.SearchAsync(
+                It.IsAny<ReleaseSearchRequest>(),
+                It.IsAny<IReadOnlyDictionary<string, string>>(),
+                It.IsAny<CancellationToken>()))
+            .Callback((ReleaseSearchRequest request, IReadOnlyDictionary<string, string> _, CancellationToken _) =>
+                titles.Add(request.Title))
+            .Returns((ReleaseSearchRequest request, IReadOnlyDictionary<string, string> _, CancellationToken _) =>
+                request.Title == "second"
+                    ? Task.FromException<IEnumerable<Release>>(failure)
+                    : Task.FromResult<IEnumerable<Release>>(
+                    [
+                        new Release { Protocol = "torrent", Title = "accepted", ExternalId = "accepted" },
+                    ]));
+
+        // Act
+        var result = await _subject.ExecutePlanAsync(
+            [
+                new() { Request = new ReleaseSearchRequest { Title = "first" }, ReleaseFacts = [] },
+                new() { Request = new ReleaseSearchRequest { Title = "second" }, ReleaseFacts = [] },
+                new() { Request = new ReleaseSearchRequest { Title = "third" }, ReleaseFacts = [] },
+            ],
+            [],
+            new HashSet<Guid> { _indexerId },
+            new ReleaseEvaluationContext { ContentHierarchyItemId = Guid.NewGuid() },
+            automatic: true,
+            maximumResults: 20).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(titles, Is.EqualTo(expectedTitles));
+            Assert.That(result.Partial, Is.True);
+            Assert.That(result.Results.Select(value => value.Release.ExternalId), Is.EqualTo(["accepted"]));
+        }
+    }
+
+    [Test]
+    public async Task ExecutePlanAsync_SkipsTheOtherIdentityAndKeywordRequests_WhenAnIdentityRequestTimesOut()
+    {
+        // Arrange
+        _indexerIntegration
+            .Setup(integration => integration.SearchAsync(
+                It.IsAny<ReleaseSearchRequest>(),
+                It.IsAny<IReadOnlyDictionary<string, string>>(),
+                It.IsAny<CancellationToken>()))
+            .Callback((ReleaseSearchRequest request, IReadOnlyDictionary<string, string> _, CancellationToken _) =>
+                _issuedRequests.Add(request))
+            .Returns((ReleaseSearchRequest request, IReadOnlyDictionary<string, string> _, CancellationToken _) =>
+                request.IdSearchValue == "tt2"
+                    ? Task.FromException<IEnumerable<Release>>(new TimeoutException())
+                    : Task.FromResult<IEnumerable<Release>>([]));
+
+        // Act
+        var result = await _subject.ExecutePlanAsync(
+            [
+                .. new[] { "tt1", "tt2", "tt3" }.Select(id => new ReleaseSearchPhase
+                {
+                    Request = new ReleaseSearchRequest { IdSearchParameter = "imdbid", IdSearchValue = id },
+                    ReleaseFacts = [],
+                }),
+                new() { Request = new ReleaseSearchRequest { Title = "keyword" }, ReleaseFacts = [] },
+            ],
+            [],
+            new HashSet<Guid> { _indexerId },
+            new ReleaseEvaluationContext { ContentHierarchyItemId = Guid.NewGuid() },
+            automatic: true,
+            maximumResults: 20).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_issuedRequests.Select(request => request.IdSearchValue), Is.EqualTo(["tt1", "tt2"]));
+            Assert.That(result.Partial, Is.True);
+        }
+    }
+
     [Test]
     public async Task ExecutePlanAsync_PreservesEvaluationCapacity_WhenAnObservationIsDuplicated()
     {
@@ -3058,7 +3161,7 @@ public sealed class ReleaseSearchQueryExecutorTests
             TimeProvider.System,
             testLogger.Object,
             _releaseEvaluation.Object,
-            cacheFactory: Mock.Of<ICacheFactory>(),
+            cacheFactory: new MemoryCacheFactory(new MemoryCacheStore(TimeProvider.System)),
             releaseComparers: [],
             searchOptions: new SearchOptions());
         _indexerIntegration
@@ -3146,7 +3249,7 @@ public sealed class ReleaseSearchQueryExecutorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.ConnectionsAttempted, Is.Zero);
-            Assert.That(result.Warning, Is.EqualTo("no-indexers-available"));
+            Assert.That(result.Warning, Is.Null);
             Assert.That(connection.GetProperty("executable").GetBoolean(), Is.False);
             Assert.That(connection.GetProperty("skippedReason").GetString(),
                 Is.EqualTo("content-type-not-applicable"));
@@ -3235,6 +3338,9 @@ public sealed class ReleaseSearchQueryExecutorTests
             .SetupGet(integration => integration.SearchFacets)
             .Returns([new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "q" },]);
         var unavailableIntegration = new Mock<IIndexerIntegration>();
+        unavailableIntegration
+            .Setup(integration => integration.SupportsCategories(It.IsAny<IReadOnlyList<string>>()))
+            .Returns(true);
         unavailableIntegration.SetupGet(integration => integration.ProviderType).Returns("unavailable-indexer");
         unavailableIntegration.SetupGet(integration => integration.SearchFacets)
             .Returns([new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "imdbid" },]);
@@ -3248,7 +3354,7 @@ public sealed class ReleaseSearchQueryExecutorTests
             TimeProvider.System,
             NullLogger<ReleaseSearchQueryExecutor>.Instance,
             _releaseEvaluation.Object,
-            cacheFactory: Mock.Of<ICacheFactory>(),
+            cacheFactory: new MemoryCacheFactory(new MemoryCacheStore(TimeProvider.System)),
             releaseComparers: [],
             searchOptions: new SearchOptions());
         var activities = new List<Activity>();

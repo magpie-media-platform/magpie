@@ -33,5 +33,10 @@ public enum IntegrationHealthStatus
     /// <summary>
     /// The integration was unhealthy and now succeeds again on the way back to healthy.
     /// </summary>
-    Stabilizing = 5
+    Stabilizing = 5,
+
+    /// <summary>
+    /// The integration failed repeatedly and is not used until its next retry.
+    /// </summary>
+    Quarantined = 6
 }

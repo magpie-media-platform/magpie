@@ -23,17 +23,17 @@ public sealed record ReleaseQueryExecution
     public int ConnectionsAttempted { get; init; }
 
     /// <summary>
-    /// The number of connections that answered without an error.
+    /// The number of connections that answered without an error or had nothing to search.
     /// </summary>
     public int ConnectionsSucceeded { get; init; }
 
     /// <summary>
-    /// True if one or more connections failed and the run returned an incomplete set.
+    /// True if one or more connections failed or were quarantined, so the run returned an incomplete set.
     /// </summary>
     public bool Partial { get; init; }
 
     /// <summary>
-    /// The message that describes the failure of the run, or null if every connection answered.
+    /// The message that describes why the run is incomplete or could not send a query, or null if it is complete.
     /// </summary>
     public string? Warning { get; init; }
 }

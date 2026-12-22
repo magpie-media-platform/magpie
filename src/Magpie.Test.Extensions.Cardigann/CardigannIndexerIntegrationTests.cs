@@ -79,8 +79,29 @@ public sealed class CardigannIndexerIntegrationTests
             });
     }
 
-    [Test]
-    public void SearchAsync_ThrowsAuthenticationFailure_WhenLoginFails()
+    [TestCase("tv", true)]
+    [TestCase("movies", false)]
+    public void SupportsCategories_FollowsTheTrackerCategories_WhenTheDefinitionMapsTv(string category, bool expected)
+    {
+        // Arrange
+        _definition.Caps.CategoryMappings.Add(new CategoryMapping { Id = "1", Cat = "TV/HD" });
+        var integration = new CardigannIndexerIntegration(
+            Guid.Empty,
+            _definition,
+            _parser.Object,
+            _sessions.Object,
+            NullLogger<CardigannIndexerIntegration>.Instance);
+
+        // Act
+        var result = integration.SupportsCategories([category]);
+
+        // Assert
+        Assert.That(result, Is.EqualTo(expected));
+    }
+
+    [TestCase(false, typeof(CardigannAuthenticationException))]
+    [TestCase(true, typeof(TimeoutException))]
+    public void SearchAsync_ThrowsTheLoginFailure_WhenLoginFails(bool unreachable, Type expectedException)
     {
         // Arrange
         _definition.Login = new LoginBlock { Test = new LoginTest { Path = "/", Selector = "a.logout" } };
@@ -97,8 +118,9 @@ public sealed class CardigannIndexerIntegrationTests
             .ReturnsAsync(new CardigannLoginOutcome
             {
                 Success = false,
-                Message = "Invalid password",
-                FailureKind = ConfigurationFailureKind.Auth,
+                Message = "The login failed.",
+                FailureKind = ConfigurationFailureKind.Fatal,
+                Unreachable = unreachable,
             });
         var integration = new CardigannIndexerIntegration(
             Guid.Empty,
@@ -113,7 +135,7 @@ public sealed class CardigannIndexerIntegrationTests
             .ConfigureAwait(false);
 
         // Assert
-        Assert.That(action, Throws.TypeOf<CardigannAuthenticationException>());
+        Assert.That(action, Throws.TypeOf(expectedException));
     }
 
     [Test]

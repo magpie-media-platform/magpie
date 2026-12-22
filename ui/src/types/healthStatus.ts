@@ -1,4 +1,11 @@
-export type HealthStatusValue = 'Unknown' | 'Healthy' | 'Unhealthy' | 'Stale' | 'Degraded' | 'Stabilizing';
+export type HealthStatusValue =
+    | 'Unknown'
+    | 'Healthy'
+    | 'Unhealthy'
+    | 'Stale'
+    | 'Degraded'
+    | 'Stabilizing'
+    | 'Quarantined';
 
 export const normalizedHealthStatuses: Record<string, HealthStatusValue> = {
     unknown: 'Unknown',
@@ -7,6 +14,7 @@ export const normalizedHealthStatuses: Record<string, HealthStatusValue> = {
     stale: 'Stale',
     degraded: 'Degraded',
     stabilizing: 'Stabilizing',
+    quarantined: 'Quarantined',
 };
 
 export function normalizeHealthStatus(status: string | null | undefined): HealthStatusValue {

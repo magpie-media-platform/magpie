@@ -40,6 +40,20 @@ public interface IIndexerRepository :
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Claims the next check of an indexer connection with optimistic concurrency, in a single atomic step.
+    /// </summary>
+    /// <param name="connectionId">The id of the connection to claim</param>
+    /// <param name="expectedLastChecked">The last check time that the stored connection must hold</param>
+    /// <param name="newLastChecked">The last check time to store</param>
+    /// <param name="cancellationToken">The token that cancels the operation</param>
+    /// <returns><see langword="true"/> when this call wins the claim, otherwise <see langword="false"/></returns>
+    Task<bool> TryClaimConnectionCheckAsync(
+        Guid connectionId,
+        DateTime? expectedLastChecked,
+        DateTime newLastChecked,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Deletes an indexer connection.
     /// </summary>
     /// <param name="connectionId">The id of the connection to delete</param>

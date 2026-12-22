@@ -14,6 +14,8 @@ Synchronize the feed, pick an indexer from the **Available** catalog, configure 
 
 Some definitions need a FlareSolverr service. Set **FlareSolverr URL** in the [extension settings](https://github.com/magpie-media-platform/magpie/blob/main/docs/administration/extensions.md#settings-and-connections). In a container, `localhost` is that container.
 
+If a tracker rejects a login, searches wait an hour before they log in with the same settings again. Changed settings and connection tests log in straight away.
+
 ## Feed updates
 
 Check the [job](https://github.com/magpie-media-platform/magpie/blob/main/docs/administration/jobs-and-automation.md#jobs-and-executions) result and the **Available** catalog. Definitions that disappear from a feed are removed together with their configured connections, and so are the definitions of a deleted feed.

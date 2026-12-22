@@ -25,6 +25,7 @@ describe('Badge', () => {
             'degraded',
             'unknown',
             'stabilizing',
+            'quarantined',
             'missing',
             'upgradable',
             'fulfilled',

@@ -195,8 +195,14 @@ public sealed class ReleaseSearchServiceTests
         _indexerConnections
             .Setup(r => r.ListAllAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
+        _indexerConnections
+            .Setup(r => r.GetByIdAsync(_connectionId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new IndexerConnection { Id = _connectionId, IndexerId = _indexerId, Name = "Test" });
 
         _indexerIntegration = new Mock<IIndexerIntegration>();
+        _indexerIntegration
+            .Setup(integration => integration.SupportsCategories(It.IsAny<IReadOnlyList<string>>()))
+            .Returns(true);
         _indexerIntegration
             .SetupGet(integration => integration.ProviderType)
             .Returns("test-indexer");
@@ -211,6 +217,9 @@ public sealed class ReleaseSearchServiceTests
             .Returns(true);
 
         _secondIndexerIntegration = new Mock<IIndexerIntegration>();
+        _secondIndexerIntegration
+            .Setup(integration => integration.SupportsCategories(It.IsAny<IReadOnlyList<string>>()))
+            .Returns(true);
         _secondIndexerIntegration
             .SetupGet(integration => integration.ProviderType)
             .Returns("second-test-indexer");
@@ -1907,6 +1916,118 @@ public sealed class ReleaseSearchServiceTests
             Times.AtLeastOnce);
     }
 
+    [TestCase("node", 23, DownloadStatus.Imported, null, 0)]
+    [TestCase("node", 25, DownloadStatus.Imported, null, 1)]
+    [TestCase("leaf", 23, DownloadStatus.Imported, null, 0)]
+    [TestCase(null, 23, DownloadStatus.Imported, null, 1)]
+    [TestCase("node", 23, DownloadStatus.Failed, 22, 1)]
+    [TestCase("node", 23, DownloadStatus.Failed, 24, 0)]
+    public async Task SearchAsync_SkipsTheScannedItem_OnlyWhenItWasSearchedRecentlyAndNoDownloadFailedSince(
+        string? searchKind,
+        int hoursSinceTheLastSearch,
+        DownloadStatus downloadStatus,
+        int? hoursSinceTheFailure,
+        int expectedSearches)
+    {
+        // Arrange
+        var executionId = Guid.NewGuid();
+        var release = new Release
+        {
+            Id = Guid.NewGuid(),
+            Protocol = "torrent",
+            Title = "Pilot.1080p-GRP",
+            CreatedAt = DateTime.UtcNow,
+        };
+        _jobExecutions
+            .Setup(r => r.GetByIdAsync(executionId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new JobExecution
+            {
+                Id = executionId,
+                JobType = "ReleaseSearchItem",
+                Scope = JobScope.Content,
+                Status = JobExecutionStatus.Running,
+                Parameters = searchKind is null ? new() : new() { ["searchKind"] = searchKind },
+                CreatedAt = DateTime.UtcNow,
+            });
+        _hierarchyItem.ContentItem = new ContentItem
+        {
+            Id = _contentItemId,
+            ContentHierarchyItemId = _contentHierarchyItemId,
+            Fulfillment = FulfillmentStatus.Upgradable,
+            DateLastSearched = DateTime.UtcNow.AddHours(-hoursSinceTheLastSearch),
+            CreatedAt = DateTime.UtcNow,
+        };
+        _releaseRepository
+            .Setup(repository => repository.QueryAsync(
+                It.Is<ReleaseQuery>(query => query.ContentHierarchyItemId == _contentHierarchyItemId),
+                It.IsAny<PagingParameter>(),
+                It.IsAny<SortParameter?>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedList<Release> { Items = [release], TotalItems = 1 });
+        _downloadRepository
+            .Setup(repository => repository.ListByReleaseAsync(
+                It.IsAny<IReadOnlyCollection<Release>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new Download
+                {
+                    Id = Guid.NewGuid(),
+                    ReleaseId = release.Id,
+                    DownloadClientId = Guid.NewGuid(),
+                    ExternalId = string.Empty,
+                    Title = "Pilot.1080p-GRP",
+                    Status = downloadStatus,
+                    FailedAt = DateTime.UtcNow - hoursSinceTheFailure * TimeSpan.FromHours(1),
+                    CreatedAt = DateTime.UtcNow,
+                },
+            ]);
+        _indexers
+            .Setup(repository => repository.ListAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new Indexer
+                {
+                    Id = _indexerId,
+                    ProviderType = "test-indexer",
+                    Name = "Test Indexer",
+                    CreatedAt = DateTime.UtcNow,
+                },
+            ]);
+        _indexerConnections
+            .Setup(repository => repository.ListAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new IndexerConnection
+                {
+                    Id = _connectionId,
+                    IndexerId = _indexerId,
+                    Name = "Test Connection",
+                    Enabled = true,
+                    Status = IntegrationHealthStatus.Healthy,
+                    CreatedAt = DateTime.UtcNow,
+                },
+            ]);
+
+        // Act
+        await _subject
+            .SearchAsync(
+                _contentHierarchyItemId,
+                _userId,
+                correlationId: null,
+                currentExecutionId: executionId,
+                progress: null)
+            .ConfigureAwait(false);
+
+        // Assert
+        _contentRepository.Verify(
+            repository => repository.UpdateAsync(
+                It.Is<ContentItem>(content => content.Id == _contentItemId),
+                _userId,
+                It.IsAny<CancellationToken>()),
+            Times.Exactly(expectedSearches));
+    }
+
     [Test]
     public async Task SearchAsync_Skips_WhenRecentExecutionCompletedASearch()
     {
@@ -2162,8 +2283,11 @@ public sealed class ReleaseSearchServiceTests
             Times.Once);
     }
 
-    [Test]
-    public async Task SearchAsync_KeepsScopeRowsItDidNotObserve_WhenOneConnectionFails()
+    [TestCase(IntegrationHealthStatus.Healthy, 1)]
+    [TestCase(IntegrationHealthStatus.Quarantined, 0)]
+    public async Task SearchAsync_KeepsScopeRowsItDidNotObserve_WhenOneConnectionFails(
+        IntegrationHealthStatus failingConnectionStatus,
+        int expectedSearches)
     {
         // Arrange
         var secondIndexerId = Guid.Parse("22222222-2222-2222-2222-222222222222");
@@ -2206,6 +2330,8 @@ public sealed class ReleaseSearchServiceTests
                     IndexerId = secondIndexerId,
                     Name = "Failing Connection",
                     Enabled = true,
+                    Status = failingConnectionStatus,
+                    LastChecked = DateTime.UtcNow,
                     CreatedAt = DateTime.UtcNow,
                 },
             ]);
@@ -2251,12 +2377,21 @@ public sealed class ReleaseSearchServiceTests
             .ConfigureAwait(false);
 
         // Assert
-        _releaseScopeRepository.Verify(
-            repository => repository.DeleteAsync(
-                staleScopeId,
-                It.IsAny<Guid?>(),
-                It.IsAny<CancellationToken>()),
-            Times.Never);
+        using (Assert.EnterMultipleScope())
+        {
+            _secondIndexerIntegration.Verify(
+                integration => integration.SearchAsync(
+                    It.IsAny<ReleaseSearchRequest>(),
+                    It.IsAny<IReadOnlyDictionary<string, string>>(),
+                    It.IsAny<CancellationToken>()),
+                Times.Exactly(expectedSearches));
+            _releaseScopeRepository.Verify(
+                repository => repository.DeleteAsync(
+                    staleScopeId,
+                    It.IsAny<Guid?>(),
+                    It.IsAny<CancellationToken>()),
+                Times.Never);
+        }
     }
 
     [Test]
@@ -2324,8 +2459,13 @@ public sealed class ReleaseSearchServiceTests
         }
     }
 
-    [Test]
-    public async Task SearchAsync_CompletesNoOpWithoutMarkingSearched_WhenNoConnectionIsAttempted()
+    [TestCase(
+        IntegrationHealthStatus.Unhealthy,
+        "Skipped: no usable indexer could run the search.")]
+    [TestCase(IntegrationHealthStatus.Quarantined, "Skipped: every usable indexer is quarantined.")]
+    public async Task SearchAsync_CompletesNoOpWithoutMarkingSearched_WhenNoConnectionIsAttempted(
+        IntegrationHealthStatus status,
+        string expectedMessage)
     {
         // Arrange
         _indexers
@@ -2348,9 +2488,10 @@ public sealed class ReleaseSearchServiceTests
                 {
                     Id = _connectionId,
                     IndexerId = _indexerId,
-                    Name = "Unhealthy Connection",
+                    Name = "Skipped Connection",
                     Enabled = true,
-                    Status = IntegrationHealthStatus.Unhealthy,
+                    Status = status,
+                    LastChecked = DateTime.UtcNow,
                     CreatedAt = DateTime.UtcNow,
                 },
             ]);
@@ -2388,10 +2529,135 @@ public sealed class ReleaseSearchServiceTests
                     It.IsAny<CancellationToken>()),
                 Times.Never);
             progress.Verify(
-                p => p.Report(
-                    It.IsAny<double?>(),
-                    "The search completed without changing saved results because no query executed."),
+                p => p.Report(It.IsAny<double?>(), expectedMessage),
                 Times.Once);
+        }
+    }
+
+    [TestCase(IntegrationHealthStatus.Healthy, false, true)]
+    [TestCase(IntegrationHealthStatus.Healthy, true, false)]
+    [TestCase(IntegrationHealthStatus.Healthy, true, true)]
+    [TestCase(IntegrationHealthStatus.Unhealthy, true, true)]
+    [TestCase(IntegrationHealthStatus.Quarantined, true, true)]
+    public async Task SearchAsync_SkipsTheItemWithoutMarkingItSearched_WhenNoIndexerThatCoversItAnswers(
+        IntegrationHealthStatus status,
+        bool coversTheItem,
+        bool supportsTheQuery)
+    {
+        // Arrange
+        var progress = new Mock<IProgressReporter>();
+        var secondIndexerId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+        _indexers
+            .Setup(repository => repository.ListAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new Indexer
+                {
+                    Id = _indexerId,
+                    ProviderType = "test-indexer",
+                    Name = "Test Indexer",
+                    CreatedAt = DateTime.UtcNow,
+                },
+                new Indexer
+                {
+                    Id = secondIndexerId,
+                    ProviderType = "second-test-indexer",
+                    Name = "Second Test Indexer",
+                    CreatedAt = DateTime.UtcNow,
+                },
+            ]);
+        _indexerConnections
+            .Setup(repository => repository.ListAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new IndexerConnection
+                {
+                    Id = _connectionId,
+                    IndexerId = _indexerId,
+                    Name = "Test Connection",
+                    Enabled = true,
+                    Status = status,
+                    LastChecked = DateTime.UtcNow,
+                    CreatedAt = DateTime.UtcNow,
+                },
+                new IndexerConnection
+                {
+                    Id = Guid.NewGuid(),
+                    IndexerId = secondIndexerId,
+                    Name = "Unrelated Connection",
+                    Enabled = true,
+                    Status = IntegrationHealthStatus.Healthy,
+                    CreatedAt = DateTime.UtcNow,
+                },
+            ]);
+        _indexerIntegration
+            .Setup(integration => integration.SupportsCategories(It.IsAny<IReadOnlyList<string>>()))
+            .Returns(coversTheItem);
+        _indexerIntegration
+            .SetupGet(integration => integration.SupportsKeywordSearch)
+            .Returns(supportsTheQuery);
+        _indexerIntegration
+            .Setup(integration => integration.SearchAsync(
+                It.IsAny<ReleaseSearchRequest>(),
+                It.IsAny<IReadOnlyDictionary<string, string>>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("Indexer search failed."));
+        _secondIndexerIntegration
+            .Setup(integration => integration.SupportsCategories(It.IsAny<IReadOnlyList<string>>()))
+            .Returns(false);
+        _releaseScopeRepository
+            .Setup(repository => repository.QueryAsync(
+                It.IsAny<ReleaseScopeQuery>(),
+                It.IsAny<PagingParameter>(),
+                It.IsAny<SortParameter?>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedList<ReleaseScope>
+            {
+                Items =
+                [
+                    new ReleaseScope
+                    {
+                        Id = Guid.NewGuid(),
+                        ContentHierarchyItemId = _contentHierarchyItemId,
+                        ReleaseId = Guid.NewGuid(),
+                    },
+                ],
+            });
+
+        // Act
+        await _subject
+            .SearchAsync(
+                _contentHierarchyItemId,
+                _userId,
+                correlationId: null,
+                currentExecutionId: null,
+                progress.Object)
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            progress.Verify(
+                reporter => reporter.Report(1, It.Is<string>(message => message.StartsWith("Skipped:"))),
+                Times.Once);
+            _contentRepository.Verify(
+                repository => repository.UpdateAsync(
+                    It.Is<ContentItem>(content => content.Id == _contentItemId && content.DateLastSearched != default),
+                    _userId,
+                    It.IsAny<CancellationToken>()),
+                Times.Never);
+            _releaseScopeRepository.Verify(
+                repository => repository.DeleteAsync(
+                    It.IsAny<Guid>(),
+                    It.IsAny<Guid?>(),
+                    It.IsAny<CancellationToken>()),
+                Times.Never);
+            _secondIndexerIntegration.Verify(
+                integration => integration.SearchAsync(
+                    It.IsAny<ReleaseSearchRequest>(),
+                    It.IsAny<IReadOnlyDictionary<string, string>>(),
+                    It.IsAny<CancellationToken>()),
+                Times.Never);
         }
     }
 
@@ -4013,7 +4279,7 @@ public sealed class ReleaseSearchServiceTests
                             Id = _contentItemId,
                             ContentHierarchyItemId = _contentHierarchyItemId,
                             Fulfillment = FulfillmentStatus.Missing,
-                            DateLastSearched = DateTime.UtcNow,
+                            DateLastSearched = DateTime.UtcNow.AddHours(-1),
                             CreatedAt = DateTime.UtcNow,
                         },
                     },
@@ -4040,6 +4306,7 @@ public sealed class ReleaseSearchServiceTests
                     ExternalId = string.Empty,
                     Title = "failed grab",
                     Status = DownloadStatus.Failed,
+                    FailedAt = DateTime.UtcNow,
                     CreatedAt = DateTime.UtcNow,
                     ReleaseIdentityKeys =
                     {
@@ -4204,10 +4471,14 @@ public sealed class ReleaseSearchServiceTests
         }
     }
 
-    [Test]
-    public async Task SearchAsync_DoesNotReEnqueueLeaf_WhenAPriorSearchCompletedWithoutSettling()
+    [TestCase(23, 0)]
+    [TestCase(25, 1)]
+    public async Task SearchAsync_ReEnqueuesLeafAfterADay_WhenAPriorSearchCompletedWithoutSettling(
+        int hoursSinceTheSearch,
+        int expectedSearches)
     {
         // Arrange
+        var searchedAt = DateTime.UtcNow.AddHours(-hoursSinceTheSearch);
         var parentId = Guid.NewGuid();
         var leafChildId = Guid.NewGuid();
         _contentHierarchyItems
@@ -4257,7 +4528,8 @@ public sealed class ReleaseSearchServiceTests
             });
         _jobExecutions
             .Setup(r => r.QueryAsync(
-                It.Is<JobExecutionQuery>(q => q.Status == JobExecutionStatus.Completed),
+                It.Is<JobExecutionQuery>(q => q.Status == JobExecutionStatus.Completed &&
+                    (q.Timestamp == null || q.Timestamp.Min <= searchedAt)),
                 It.IsAny<PagingParameter>(),
                 It.IsAny<SortParameter?>(),
                 It.IsAny<CancellationToken>()))
@@ -4270,7 +4542,7 @@ public sealed class ReleaseSearchServiceTests
                         JobType = "ReleaseSearchItem",
                         Scope = JobScope.Content,
                         Status = JobExecutionStatus.Completed,
-                        CreatedAt = DateTime.UtcNow,
+                        CreatedAt = searchedAt,
                     },
                 ],
             });
@@ -4283,7 +4555,7 @@ public sealed class ReleaseSearchServiceTests
         // Assert
         _jobManager.Verify(
             m => m.ExecuteAsync(It.IsAny<JobEnqueueRequest>(), It.IsAny<CancellationToken>()),
-            Times.Never);
+            Times.Exactly(expectedSearches));
     }
 
     [Test]

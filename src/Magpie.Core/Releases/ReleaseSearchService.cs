@@ -656,6 +656,21 @@ internal sealed class ReleaseSearchService(
             return;
         }
 
+        if (!force &&
+            execution?.Parameters.GetValueOrDefault(MagpieJobs.Parameters.SearchKind) is not null &&
+            !await IsLeafDueAsync(
+                item,
+                timeProvider.GetUtcNow().UtcDateTime - searchOptions.MinimumSearchAge,
+                cancellationToken).ConfigureAwait(false))
+        {
+            logger.LogInformation(
+                "The release search skipped content hierarchy item {ContentHierarchyItemId} because its last " +
+                "search is newer than the minimum search age",
+                item.Id);
+            progress?.Report(1, "Skipped: the last search of this item is newer than the minimum search age.");
+            return;
+        }
+
         await RunSearchTurnAsync(
             item,
             userId,
@@ -978,14 +993,18 @@ internal sealed class ReleaseSearchService(
                 useCache: !force,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
             var result = engineExecution.ExecutedRoutes;
-            if (engineExecution.ConnectionsAttempted == 0)
+            if (engineExecution is { ConnectionsAttempted: 0, Warning: { } reason })
             {
-                activity?.SetTag("terminal_reason", engineExecution.Warning ?? "no-execution");
+                activity?.SetTag("terminal_reason", reason);
                 logger.LogInformation(
                     "The release search for {ContentHierarchyItemId} issued no queries ({Reason})",
                     item.Id,
-                    engineExecution.Warning ?? "no-execution");
-                progress?.Report(1, "The search completed without changing saved results because no query executed.");
+                    reason);
+                progress?.Report(
+                    1,
+                    engineExecution.Partial
+                        ? "Skipped: every usable indexer is quarantined."
+                        : "Skipped: no usable indexer could run the search.");
                 outcome = "completed";
                 return;
             }
@@ -1010,22 +1029,12 @@ internal sealed class ReleaseSearchService(
                 persistActivity?.SetTag("rejected_count", rejectedReleaseIds.Count);
             }
 
-            var searchCompleted = engineExecution.ConnectionsSucceeded > 0;
-            var searchPartial = engineExecution.Partial;
-            if (!searchCompleted)
+            if (engineExecution.ConnectionsSucceeded == 0)
             {
-                var connectionsAttempted = result.Sum(phase => phase.ConnectionsAttempted);
-                if (connectionsAttempted > 0)
-                {
-                    var connectionsSucceeded = result.Sum(phase => phase.ConnectionsSucceeded);
-                    throw new InvalidOperationException(
-                        $"Search for {item.Id} incomplete; {connectionsSucceeded}/{connectionsAttempted} succeeded");
-                }
-
                 logger.LogInformation(
-                    "The release search for {ContentHierarchyItemId} completed with no queries issued",
+                    "No indexer that covers content hierarchy item {ContentHierarchyItemId} answered the search",
                     item.Id);
-                progress?.Report(1, "The search completed without a query because no indexer was applicable.");
+                progress?.Report(1, "Skipped: no indexer that covers this item answered.");
                 outcome = "completed";
                 return;
             }
@@ -1044,7 +1053,7 @@ internal sealed class ReleaseSearchService(
 
                     foreach (var scope in scopedReleases.Where(scope => scope.Status == ReleaseScopeStatus.Matched &&
                         (rejectedReleaseIds.Contains(scope.ReleaseId) ||
-                            (!searchPartial && !retainedReleaseIds.Contains(scope.ReleaseId)))))
+                            (!engineExecution.Partial && !retainedReleaseIds.Contains(scope.ReleaseId)))))
                     {
                         await releaseScopeRepository.DeleteAsync(scope.Id, null, cancellationToken)
                             .ConfigureAwait(false);
@@ -1144,9 +1153,13 @@ internal sealed class ReleaseSearchService(
         foreach (var leaf in leafChildren.Where(item => !leafIdsOutsideLeadTime.Contains(item.Id)))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var lastSearched = leaf.ContentItem?.DateLastSearched;
             if (force ||
                 (await IsLeafDueAsync(leaf, searchedBefore, cancellationToken).ConfigureAwait(false) &&
-                    !await HasCompletedSinceSettlementAsync(leaf, cancellationToken).ConfigureAwait(false)))
+                    !await HasCompletedExecutionSinceAsync(
+                        leaf.Id,
+                        lastSearched > searchedBefore ? lastSearched : searchedBefore,
+                        cancellationToken).ConfigureAwait(false)))
             {
                 await EnqueueChildSearchAsync(
                     leaf.Id,
@@ -1632,6 +1645,12 @@ internal sealed class ReleaseSearchService(
             cancellationToken).ConfigureAwait(false);
 
         if (releases.Count == 0)
+        {
+            return false;
+        }
+
+        var downloads = await downloadRepository.ListByReleaseAsync(releases, cancellationToken).ConfigureAwait(false);
+        if (!downloads.Any(download => download.FailedAt > candidate.DateLastSearched))
         {
             return false;
         }

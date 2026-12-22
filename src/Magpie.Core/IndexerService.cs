@@ -42,20 +42,11 @@ internal sealed class IndexerService(
     ILogger<IndexerService> logger) : IIndexerService
 {
     private const string DefaultConnectionName = "Default";
+    private const int QuarantineThreshold = 3;
     private readonly Dictionary<string, IIndexerFeedProvider> _feedProviders = BuildFeedProviderMap(feedProviders);
 
     private static int NextConsecutiveFailures(ConfigurationTestResult result, int currentFailures) =>
         result.Success ? 0 : Math.Max(0, currentFailures) + 1;
-
-    private static IntegrationHealthStatus ToHealthStatus(ConfigurationFailureKind failureKind, int failures)
-    {
-        const int unhealthyFailureThreshold = 3;
-        var unhealthy = failures >= unhealthyFailureThreshold ||
-            failureKind is ConfigurationFailureKind.Auth
-                or ConfigurationFailureKind.Fatal
-                or ConfigurationFailureKind.NotFound;
-        return unhealthy ? IntegrationHealthStatus.Unhealthy : IntegrationHealthStatus.Degraded;
-    }
 
     private static async Task<ConfigurationTestResult> WithConnectionTimeoutAsync(
         Func<CancellationToken, Task<ConfigurationTestResult>> test,
@@ -578,6 +569,16 @@ internal sealed class IndexerService(
             return false;
         }
 
+        if (patch is { Settings: not null, Status: null } && connection.Status == IntegrationHealthStatus.Quarantined)
+        {
+            patch = patch with
+            {
+                Status = new() { Value = IntegrationHealthStatus.Unknown },
+                LastError = new() { Value = null },
+                ConsecutiveFailures = new() { Value = 0 },
+            };
+        }
+
         var patched = await indexerRepository
             .PatchConnectionAsync(patch with { Id = connectionId }, actingUserId, cancellationToken)
             .ConfigureAwait(false);
@@ -935,9 +936,16 @@ internal sealed class IndexerService(
             .ConfigureAwait(false);
 
         var failures = NextConsecutiveFailures(result, connection.ConsecutiveFailures);
-        var status = result.Success
-            ? IntegrationHealthStatus.Healthy
-            : ToHealthStatus(result.FailureKind, failures);
+        var status = result switch
+        {
+            { Success: true } => IntegrationHealthStatus.Healthy,
+            { FailureKind: ConfigurationFailureKind.None or ConfigurationFailureKind.Transient }
+                when connection.Status != IntegrationHealthStatus.Unhealthy =>
+                    failures >= QuarantineThreshold
+                        ? IntegrationHealthStatus.Quarantined
+                        : IntegrationHealthStatus.Degraded,
+            _ => IntegrationHealthStatus.Unhealthy,
+        };
 
         await indexerRepository.PatchConnectionAsync(
             new IndexerConnectionPatch

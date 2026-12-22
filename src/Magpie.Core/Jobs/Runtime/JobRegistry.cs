@@ -47,10 +47,10 @@ internal sealed class JobRegistry : IJobRegistry
                     $"The concurrency limit of job type {spec.JobType} is less than 1.");
             }
 
-            if (spec.ConcurrencyLimit is not null && spec.SupportsImmediate)
+            if (spec.ConcurrencyLimit is { PerNode: false } && spec.SupportsImmediate)
             {
                 throw new InvalidOperationException(
-                    $"Job type {spec.JobType} has a concurrency limit and supports immediate runs.");
+                    $"Job type {spec.JobType} has a cluster concurrency limit and supports immediate runs.");
             }
 
             _registrations[spec.JobType] = registration with { Spec = spec };

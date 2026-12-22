@@ -5,6 +5,7 @@ export type BadgeVariant =
     | 'degraded'
     | 'unknown'
     | 'stabilizing'
+    | 'quarantined'
     | 'missing'
     | 'upgradable'
     | 'fulfilled'

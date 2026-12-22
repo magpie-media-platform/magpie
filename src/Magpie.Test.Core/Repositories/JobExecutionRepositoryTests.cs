@@ -111,6 +111,41 @@ public sealed class JobExecutionRepositoryTests
         }
     }
 
+    [Test]
+    public async Task CreateAsync_DropsTheSearchKind_WhenAnotherRequestJoinsAQueuedScanSearch()
+    {
+        // Arrange
+        var queued = await _subject.CreateAsync(
+            new JobExecution
+            {
+                JobType = "ReleaseSearchItem",
+                Status = JobExecutionStatus.Queued,
+                LockPartition = "target",
+                Parameters = new Dictionary<string, string>
+                {
+                    ["contentHierarchyItemId"] = "target",
+                    ["searchKind"] = "node"
+                }
+            },
+            null).ConfigureAwait(false);
+
+        // Act
+        await _subject.CreateAsync(
+            new JobExecution
+            {
+                JobType = "ReleaseSearchItem",
+                Status = JobExecutionStatus.Queued,
+                LockPartition = "target",
+                Parameters = new Dictionary<string, string> { ["contentHierarchyItemId"] = "target" }
+            },
+            null).ConfigureAwait(false);
+        _context.ChangeTracker.Clear();
+        var persisted = await _subject.GetByIdAsync(queued.Id).ConfigureAwait(false);
+
+        // Assert
+        Assert.That(persisted!.Parameters.Keys, Is.EquivalentTo(["contentHierarchyItemId"]));
+    }
+
     [TestCase("ReleaseSearchItem", "false", "true", "true", 1)]
     [TestCase("ReleaseSearchItem", "true", "false", "true", 0)]
     [TestCase("ReleaseSearchItem", "false", "false", "false", 0)]

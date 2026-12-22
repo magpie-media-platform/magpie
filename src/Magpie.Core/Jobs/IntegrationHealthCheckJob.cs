@@ -106,9 +106,11 @@ internal sealed class IntegrationHealthCheckJob(
         var checkedCount = 0;
         var failures = 0;
         var skippedFresh = 0;
+        var connections = await indexerConnectionRepository.ListAllAsync(cancellationToken).ConfigureAwait(false);
 
-        foreach (var connection in (await indexerConnectionRepository.ListAllAsync(cancellationToken)
-            .ConfigureAwait(false)).Where(connection => connection.Enabled))
+        foreach (var connection in connections
+            .Where(connection => connection.Enabled)
+            .Where(connection => connection.Status != IntegrationHealthStatus.Quarantined))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!ShouldProbe(connection.LastChecked, staleCutoff))

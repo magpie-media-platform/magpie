@@ -48,7 +48,11 @@ Install the extension first ([Installing an extension](install-extensions.md)). 
 
 A passing test does not confirm the whole path. Find a known title for a metadata provider, run an [interactive search](../using/search-and-download.md#selecting-a-release) for an indexer, follow one download through import for a download client, and check the library refresh for a media server.
 
-A failed test makes a connection Degraded, and an authentication, not-found, or fatal error or 3 failures in a row make it Unhealthy. Magpie does not use an Unhealthy connection until a test succeeds. For indexer definitions, see [Cardigann](../../src/Magpie.Extensions.Cardigann/README.md).
+A failed test marks a connection Degraded. An authentication, not-found, or fatal error (such as a refused connection) marks it Unhealthy immediately, and for download clients and media servers, 3 consecutive failures do the same. Magpie skips Unhealthy connections until a test succeeds.
+
+Indexers instead become Quarantined after 3 consecutive failed searches or transient test failures, with search failures counted at most once every 5 minutes. They also become Quarantined when at least 90% of their searches within 10 minutes fail, with a minimum of 10 searches. Searches skip a Quarantined indexer during its cooldown (5 minutes, then 15 minutes, 30 minutes, and up to 1 hour on further failures) before allowing a single search to retry it. Quarantine clears when a retry succeeds, testing the saved connection succeeds, or you save its settings.
+
+For indexer definitions, see [Cardigann](../../src/Magpie.Extensions.Cardigann/README.md).
 
 ## Remote paths
 

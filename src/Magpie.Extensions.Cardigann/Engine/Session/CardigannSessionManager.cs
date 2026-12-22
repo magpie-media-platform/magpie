@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -34,9 +35,11 @@ internal sealed class CardigannSessionManager(
     private const string MethodCookie = "cookie";
     private const string MethodOneUrl = "oneurl";
     private const string AcceptHeader = "text/html, application/xhtml+xml, */*; q=0.8";
+    private const string CloudflareChallengeHeader = "cf-mitigated";
     private const int MaxRedirects = 5;
 
     private static readonly TimeSpan TlsBindingLifetime = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan RejectedLoginBackoff = TimeSpan.FromHours(1);
 
     private readonly HtmlParser _htmlParser = new();
 
@@ -66,6 +69,27 @@ internal sealed class CardigannSessionManager(
     private static CardigannLoginOutcome FailedOutcome(string message, ConfigurationFailureKind kind)
     {
         return new() { Success = false, Message = message, FailureKind = kind };
+    }
+
+    private static CardigannLoginOutcome RejectedOutcome(string message, IEnumerable<HttpResponseMessage> responses)
+    {
+        foreach (var response in responses)
+        {
+            var status = (int)response.StatusCode;
+            if (status >= 500)
+            {
+                return FailedOutcome(
+                    $"The tracker answered the login with HTTP {status}.",
+                    ConfigurationFailureKind.Transient);
+            }
+
+            if (response.Headers.Contains(CloudflareChallengeHeader))
+            {
+                return FailedOutcome("Cloudflare stopped the login with a challenge.", ConfigurationFailureKind.Fatal);
+            }
+        }
+
+        return FailedOutcome(message, ConfigurationFailureKind.Auth);
     }
 
     private static Dictionary<string, string> RenderInputs(
@@ -204,6 +228,14 @@ internal sealed class CardigannSessionManager(
                 return SuccessfulOutcome();
             }
 
+            var settings = JsonSerializer.Serialize(new { baseUri, userAgent, variables });
+            if (!forceRefresh &&
+                session.RejectedLogins.TryGetValue(settings, out var rejected) &&
+                timeProvider.GetUtcNow() < rejected.RetryAt)
+            {
+                return rejected.Outcome;
+            }
+
             session.Authenticated = false;
             session.Cookies = new CookieContainer();
             session.ClearTlsBinding();
@@ -225,21 +257,33 @@ internal sealed class CardigannSessionManager(
             catch (HttpRequestException ex)
             {
                 logger.LogWarning(ex, "Cardigann login had a network error for {SessionKey}.", sessionKey);
-                return FailedOutcome($"Network error during login: {ex.Message}", ConfigurationFailureKind.Fatal);
+                return FailedOutcome($"Network error during login: {ex.Message}", ConfigurationFailureKind.Fatal) with
+                {
+                    Unreachable = true,
+                };
             }
             catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
             {
-                return FailedOutcome($"Timed out during login: {ex.Message}", ConfigurationFailureKind.Transient);
+                return FailedOutcome($"Timed out during login: {ex.Message}", ConfigurationFailureKind.Transient) with
+                {
+                    Unreachable = true,
+                };
             }
 
             if (outcome.Success)
             {
                 session.Authenticated = true;
+                session.RejectedLogins.Clear();
                 logger.LogDebug("Cardigann login succeeded for {SessionKey}.", sessionKey);
             }
             else
             {
                 logger.LogWarning("Cardigann login failed for {SessionKey}: {Reason}", sessionKey, outcome.Message);
+            }
+
+            if (outcome.FailureKind == ConfigurationFailureKind.Auth)
+            {
+                session.RejectedLogins[settings] = (outcome, timeProvider.GetUtcNow() + RejectedLoginBackoff);
             }
 
             return outcome;
@@ -359,7 +403,7 @@ internal sealed class CardigannSessionManager(
                 ConfigurationFailureKind.Auth);
         }
 
-        return await RunTestAsync(sessionKey, login, baseUri, userAgent, cancellationToken).ConfigureAwait(false);
+        return await RunTestAsync(sessionKey, login, baseUri, userAgent, [], cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<CardigannLoginOutcome> LoginByGetAsync(
@@ -388,7 +432,8 @@ internal sealed class CardigannSessionManager(
         var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
         return CheckErrors(login, body)
-            ?? await RunTestAsync(sessionKey, login, baseUri, userAgent, cancellationToken).ConfigureAwait(false);
+            ?? await RunTestAsync(sessionKey, login, baseUri, userAgent, [response], cancellationToken)
+                .ConfigureAwait(false);
     }
 
     private async Task<CardigannLoginOutcome> LoginByOneUrlAsync(
@@ -421,7 +466,8 @@ internal sealed class CardigannSessionManager(
         var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
         return CheckErrors(login, body)
-            ?? await RunTestAsync(sessionKey, login, baseUri, userAgent, cancellationToken).ConfigureAwait(false);
+            ?? await RunTestAsync(sessionKey, login, baseUri, userAgent, [response], cancellationToken)
+                .ConfigureAwait(false);
     }
 
     private async Task<CardigannLoginOutcome> LoginByPostAsync(
@@ -450,7 +496,8 @@ internal sealed class CardigannSessionManager(
         var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
         return CheckErrors(login, body)
-            ?? await RunTestAsync(sessionKey, login, baseUri, userAgent, cancellationToken).ConfigureAwait(false);
+            ?? await RunTestAsync(sessionKey, login, baseUri, userAgent, [response], cancellationToken)
+                .ConfigureAwait(false);
     }
 
     private async Task<CardigannLoginOutcome> LoginByFormAsync(
@@ -546,7 +593,14 @@ internal sealed class CardigannSessionManager(
         var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
         return CheckErrors(login, body)
-            ?? await RunTestAsync(sessionKey, login, baseUri, userAgent, cancellationToken).ConfigureAwait(false);
+            ?? await RunTestAsync(
+                sessionKey,
+                login,
+                baseUri,
+                userAgent,
+                [landingResponse, response],
+                cancellationToken)
+                .ConfigureAwait(false);
     }
 
     private async Task<CardigannLoginOutcome> RunTestAsync(
@@ -554,6 +608,7 @@ internal sealed class CardigannSessionManager(
         LoginBlock login,
         Uri baseUri,
         string userAgent,
+        IEnumerable<HttpResponseMessage> loginResponses,
         CancellationToken cancellationToken)
     {
         if (login.Test is null)
@@ -573,12 +628,11 @@ internal sealed class CardigannSessionManager(
             captureCookies: true,
             cancellationToken)
             .ConfigureAwait(false);
+        var responses = loginResponses.Append(response);
         var status = (int)response.StatusCode;
         if (status is 401 or 403)
         {
-            return FailedOutcome(
-                "Login verification was rejected (authentication required).",
-                ConfigurationFailureKind.Auth);
+            return RejectedOutcome("Login verification was rejected (authentication required).", responses);
         }
 
         var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
@@ -587,9 +641,9 @@ internal sealed class CardigannSessionManager(
             using var document = await _htmlParser.ParseDocumentAsync(body, cancellationToken).ConfigureAwait(false);
             if (document.QuerySelector(login.Test.Selector) is null)
             {
-                return FailedOutcome(
+                return RejectedOutcome(
                     "Login verification selector did not match; credentials may be incorrect.",
-                    ConfigurationFailureKind.Auth);
+                    responses);
             }
 
             return SuccessfulOutcome("Logged in.");
@@ -597,7 +651,7 @@ internal sealed class CardigannSessionManager(
 
         return response.IsSuccessStatusCode
             ? SuccessfulOutcome("Logged in.")
-            : FailedOutcome($"Login verification returned HTTP {status}.", ConfigurationFailureKind.Auth);
+            : RejectedOutcome($"Login verification returned HTTP {status}.", responses);
     }
 
     private CardigannLoginOutcome? CheckErrors(LoginBlock login, string body)
@@ -815,6 +869,7 @@ internal sealed class CardigannSessionManager(
                 unwrapped ?? solvedBody,
                 Encoding.UTF8,
                 unwrapped is null ? "text/html" : "application/json"),
+            Headers = { { CloudflareChallengeHeader, "challenge" } },
         };
     }
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -42,6 +43,21 @@ internal sealed class ReleaseSearchQueryExecutor(
     SearchOptions searchOptions) : IReleaseSearchQueryExecutor
 {
     private const string RequestNotSupportedReason = "request-not-supported";
+    private const string QuarantinedReason = "quarantined";
+    private const int QuarantineThreshold = 3;
+    private const int QuarantineShareMinimumSearches = 10;
+    private const double QuarantineFailureShare = 0.9;
+
+    private static readonly TimeSpan QuarantineFailureInterval = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan QuarantineShareWindow = TimeSpan.FromMinutes(10);
+
+    private static readonly TimeSpan[] QuarantineCooldowns =
+    [
+        TimeSpan.FromMinutes(5),
+        TimeSpan.FromMinutes(15),
+        TimeSpan.FromMinutes(30),
+        TimeSpan.FromHours(1),
+    ];
 
     private enum ContributionKind
     {
@@ -138,6 +154,20 @@ internal sealed class ReleaseSearchQueryExecutor(
         return JsonSerializer.Serialize(parts);
     }
 
+    private static bool IsUnreachable(Exception exception) =>
+        exception is OperationCanceledException or TimeoutException or HttpRequestException
+        {
+            HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError,
+        };
+
+    private static TimeSpan QuarantineCooldown(int consecutiveFailures) =>
+        QuarantineCooldowns[Math.Clamp(consecutiveFailures - QuarantineThreshold, 0, QuarantineCooldowns.Length - 1)];
+
+    private bool IsQuarantined(IndexerConnection connection) =>
+        connection.Status == IntegrationHealthStatus.Quarantined &&
+        connection.LastChecked + QuarantineCooldown(connection.ConsecutiveFailures) >
+        timeProvider.GetUtcNow().UtcDateTime;
+
     private IIndexerIntegration? ResolveIntegration(Indexer? indexer)
     {
         if (indexer is null)
@@ -183,6 +213,8 @@ internal sealed class ReleaseSearchQueryExecutor(
 
         var executedPhases = new List<ReleaseSearchPhase>();
         var failuresByConnection = new Dictionary<Guid, string>();
+        var searchedConnectionIds = new HashSet<Guid>();
+        var answeredConnectionIds = new HashSet<Guid>();
         var foundReleases = new List<Release>();
         var foundOrigins = new List<(int PhaseIndex, Guid ConnectionId)>();
 
@@ -241,9 +273,11 @@ internal sealed class ReleaseSearchQueryExecutor(
                 if (result.Attempted)
                 {
                     attempted++;
+                    searchedConnectionIds.Add(result.ConnectionId);
                     if (result.Failure is null)
                     {
                         succeeded++;
+                        answeredConnectionIds.Add(result.ConnectionId);
                     }
                 }
 
@@ -307,11 +341,11 @@ internal sealed class ReleaseSearchQueryExecutor(
             }
         }
 
-        if (failuresByConnection.Count > 0)
-        {
-            await RecordSearchFailuresAsync(connections, failuresByConnection, cancellationToken)
-                .ConfigureAwait(false);
-        }
+        await RecordSearchOutcomesAsync(
+            [.. connections.Where(connection => searchedConnectionIds.Contains(connection.Id))],
+            failuresByConnection,
+            answeredConnectionIds,
+            cancellationToken).ConfigureAwait(false);
 
         var groups = ShareIdentifiersAndSourcesAmongMatchingReleases(foundReleases);
         var candidatesByPhase = executedPhases.Select(_ => new List<ReleaseSearchCandidate>()).ToArray();
@@ -385,22 +419,26 @@ internal sealed class ReleaseSearchQueryExecutor(
                     resolved,
                     integration is not null && IntegrationSupportsRequest(integration, resolved));
             }).ToArray();
+            var applicable = applicableIndexerIds.Contains(connection.IndexerId) &&
+                integration?.SupportsCategories(categories) != false;
             return new PlannedConnection(
                 $"connection-{connectionIndex + 1}",
                 connectionIndex,
                 connection,
                 indexer,
                 integration,
-                applicableIndexerIds.Contains(connection.IndexerId),
+                applicable,
+                applicable && IsQuarantined(connection),
                 plannedRoutes);
         }).ToArray();
+        await ClaimRecoverySearchesAsync(planned, cancellationToken).ConfigureAwait(false);
 
-        var available = planned.Where(connection => connection.BaseCanExecute && connection.Applicable).ToArray();
+        var usable = planned.Where(connection => connection.BaseCanExecute).ToArray();
         var warning = connections.Length == 0
             ? "no-indexers-configured"
-            : available.Length == 0
+            : usable.Length == 0
                 ? "no-indexers-available"
-                : available.All(connection => connection.Routes.All(route => !route.Supported))
+                : usable.All(connection => connection.Applicable && connection.Routes.All(route => !route.Supported))
                     ? "query-not-supported"
                     : null;
         var warnings = warning is null ? Array.Empty<string>() : [warning];
@@ -481,18 +519,20 @@ internal sealed class ReleaseSearchQueryExecutor(
         var failures = branches
             .Where(branch => branch.Failure is not null)
             .ToDictionary(branch => branch.Connection.Connection.Id, branch => branch.Failure!);
-        if (failures.Count > 0)
+        var answeredConnectionIds = branches
+            .Where(branch => branch.Answered)
+            .Select(branch => branch.Connection.Connection.Id)
+            .ToHashSet();
+        try
         {
-            try
-            {
-                await RecordSearchFailuresAsync(connections, failures, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                activity?.SetTag("magpie.query.terminal_reason", "canceled");
-                activity?.SetStatus(ActivityStatusCode.Error, "canceled");
-                throw;
-            }
+            await RecordSearchOutcomesAsync(connections, failures, answeredConnectionIds, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            activity?.SetTag("magpie.query.terminal_reason", "canceled");
+            activity?.SetStatus(ActivityStatusCode.Error, "canceled");
+            throw;
         }
 
         var rootUnion = UnionRoundRobin(
@@ -506,8 +546,10 @@ internal sealed class ReleaseSearchQueryExecutor(
             : combined;
         var accepted = eligible;
         var attempted = branches.Count(branch => branch.Attempted);
-        var succeeded = branches.Count(branch => branch.ExecutedRoutes.Any(route => route.ConnectionsSucceeded > 0));
-        var partial = failures.Count > 0;
+        var succeeded = branches.Count(branch =>
+            branch.ExecutedRoutes.Any(route => route.ConnectionsSucceeded > 0));
+        var partial = failures.Count > 0 ||
+            planned.Any(connection => connection.SkippedReason == QuarantinedReason);
 
         activity?.SetTag("magpie.query.raw_results", branches.Sum(branch => branch.RawCount));
         activity?.SetTag("magpie.query.evaluated_results", combined.Count);
@@ -516,7 +558,7 @@ internal sealed class ReleaseSearchQueryExecutor(
         activity?.SetTag("magpie.query.partial", partial);
         RecordContributions(activity, rootUnion.Contributions);
 
-        if (failures.Count > 0 && succeeded == 0)
+        if (failures.Count > 0 && succeeded == 0 && usable.All(connection => connection.Applicable))
         {
             activity?.SetStatus(ActivityStatusCode.Error, "Every attempted connection failed.");
             activity?.SetTag("magpie.query.terminal_reason", "failed");
@@ -534,7 +576,11 @@ internal sealed class ReleaseSearchQueryExecutor(
             ConnectionsAttempted = attempted,
             ConnectionsSucceeded = succeeded,
             Partial = partial,
-            Warning = partial ? "One or more providers failed. The search is incomplete." : warning,
+            Warning = failures.Count > 0
+                ? "One or more providers failed. The search is incomplete."
+                : partial
+                    ? "One or more indexers are quarantined. The search is incomplete."
+                    : warning,
         };
     }
 
@@ -563,7 +609,7 @@ internal sealed class ReleaseSearchQueryExecutor(
             activity?.SetTag("magpie.query.skipped", reason);
             activity?.SetTag("magpie.query.terminal_reason", "skipped");
             RecordContributions(activity, new ContributionCounts());
-            return new ConnectionExecution(planned, [], [], false, null, 0);
+            return new ConnectionExecution(planned, [], [], false, false, null, 0);
         }
 
         var results = new List<EvaluatedRelease>();
@@ -573,15 +619,17 @@ internal sealed class ReleaseSearchQueryExecutor(
         var rawCount = 0;
         var evaluatedCount = 0;
         var attempted = false;
+        var answered = false;
+        var unreachable = false;
         string? failure = null;
 
         try
         {
             foreach (var route in planned.Routes.Where(route => route.IsIdentity))
             {
-                if (!route.Supported)
+                if (!route.Supported || unreachable)
                 {
-                    TraceSkippedRoute(route, "unsupported");
+                    TraceSkippedRoute(route, route.Supported ? "unreachable" : "unsupported");
                     continue;
                 }
 
@@ -673,9 +721,9 @@ internal sealed class ReleaseSearchQueryExecutor(
                 {
                     foreach (var route in planned.Routes.Where(route => !route.IsIdentity))
                     {
-                        if (!route.Supported)
+                        if (!route.Supported || unreachable)
                         {
-                            TraceSkippedRoute(route, "unsupported");
+                            TraceSkippedRoute(route, route.Supported ? "unreachable" : "unsupported");
                             continue;
                         }
 
@@ -780,7 +828,7 @@ internal sealed class ReleaseSearchQueryExecutor(
                         ? "accepted"
                         : "exhausted");
 
-            return new ConnectionExecution(planned, results, executedRoutes, attempted, failure, rawCount);
+            return new ConnectionExecution(planned, results, executedRoutes, attempted, answered, failure, rawCount);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -865,6 +913,7 @@ internal sealed class ReleaseSearchQueryExecutor(
             catch (RouteCachePopulationException ex)
             {
                 routeResult = new([], ex.Attempted, ex.Failure, 0);
+                unreachable = ex.Unreachable;
             }
 
             var cacheOutcome = cache is null
@@ -933,9 +982,10 @@ internal sealed class ReleaseSearchQueryExecutor(
                     cancellationToken: token).ConfigureAwait(false);
                 if (result.Failure is { } failure)
                 {
-                    throw new RouteCachePopulationException(result.Attempted, failure.Error);
+                    throw new RouteCachePopulationException(result.Attempted, failure.Error, failure.Unreachable);
                 }
 
+                answered |= result.Attempted;
                 return new CachedRouteResult(result.Releases, result.Attempted, null, maximumResults);
             }
         }
@@ -1570,7 +1620,7 @@ internal sealed class ReleaseSearchQueryExecutor(
         IReadOnlyList<Release> Releases,
         long ElapsedMilliseconds,
         string? Warning,
-        (Guid ConnectionId, string Error)? Failure)> RunPhaseConnectionAsync(
+        (Guid ConnectionId, string Error, bool Unreachable)? Failure)> RunPhaseConnectionAsync(
             IndexerConnection connection,
             int index,
             int phaseIndex,
@@ -1667,6 +1717,22 @@ internal sealed class ReleaseSearchQueryExecutor(
                     connection.Status,
                     false,
                     RequestNotSupportedReason,
+                    [],
+                    stopwatch.ElapsedMilliseconds,
+                    null,
+                    null);
+            }
+
+            if (IsQuarantined(connection))
+            {
+                Record("skipped_quarantined", 0, failed: false);
+                return (
+                    index,
+                    connection.Id,
+                    connection.Name,
+                    connection.Status,
+                    false,
+                    QuarantinedReason,
                     [],
                     stopwatch.ElapsedMilliseconds,
                     null,
@@ -1776,7 +1842,7 @@ internal sealed class ReleaseSearchQueryExecutor(
                 [],
                 stopwatch.ElapsedMilliseconds,
                 ClassifyProviderFailure(ex),
-                (connection.Id, ClassifyProviderFailure(ex)));
+                (connection.Id, ClassifyProviderFailure(ex), IsUnreachable(ex)));
         }
     }
 
@@ -1844,44 +1910,167 @@ internal sealed class ReleaseSearchQueryExecutor(
         return false;
     }
 
-    private async Task RecordSearchFailuresAsync(
-        IReadOnlyList<IndexerConnection> connections,
-        IReadOnlyDictionary<Guid, string> failures,
-        CancellationToken cancellationToken)
+    private async Task ClaimRecoverySearchesAsync(PlannedConnection[] planned, CancellationToken cancellationToken)
     {
-        var failedAt = timeProvider.GetUtcNow().UtcDateTime;
-        var connectionsById = connections.ToDictionary(connection => connection.Id);
-        foreach (var (connectionId, error) in failures)
+        for (var index = 0; index < planned.Length; index++)
         {
-            if (!connectionsById.TryGetValue(connectionId, out var connection) ||
-                connection.Status == IntegrationHealthStatus.Stabilizing)
+            var connection = planned[index].Connection;
+            if (!planned[index].CanExecute || connection.Status != IntegrationHealthStatus.Quarantined)
             {
                 continue;
             }
 
             try
             {
+                var claimed = await indexerRepository
+                    .TryClaimConnectionCheckAsync(
+                        connection.Id,
+                        connection.LastChecked,
+                        timeProvider.GetUtcNow().UtcDateTime,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                if (!claimed)
+                {
+                    planned[index] = planned[index] with { Quarantined = true };
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(
+                    ex,
+                    "The query executor failed to claim the retry of indexer connection {ConnectionId}",
+                    connection.Id);
+            }
+        }
+    }
+
+    private async Task RecordSearchOutcomesAsync(
+        IReadOnlyList<IndexerConnection> connections,
+        IReadOnlyDictionary<Guid, string> failures,
+        IReadOnlySet<Guid> answeredConnectionIds,
+        CancellationToken cancellationToken)
+    {
+        var recentSearches = cacheFactory.GetOrCreate(
+            "indexer-recent-searches",
+            () => new CachePolicy
+            {
+                Freshness = QuarantineShareWindow,
+                Retention = QuarantineShareWindow,
+                ConcurrencyMode = CacheConcurrencyMode.Pessimistic,
+            });
+        foreach (var connection in connections)
+        {
+            var failed = failures.TryGetValue(connection.Id, out var error);
+            var answered = answeredConnectionIds.Contains(connection.Id);
+            if (!failed && !answered)
+            {
+                continue;
+            }
+
+            var recent = await recentSearches
+                .GetOrAddAsync(
+                    connection.Id.ToString(),
+                    _ => ValueTask.FromResult(new RecentSearches()),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            var mostlyFailing = recent.Add(failed: !answered);
+            var retried = connection.Status == IntegrationHealthStatus.Quarantined;
+            if (answered && !retried && (mostlyFailing || (!failed && connection.ConsecutiveFailures == 0)))
+            {
+                continue;
+            }
+
+            try
+            {
+                var current = await indexerConnectionRepository
+                    .GetByIdAsync(connection.Id, cancellationToken)
+                    .ConfigureAwait(false);
+                if (current is null or
+                    { Status: IntegrationHealthStatus.Stabilizing or IntegrationHealthStatus.Unhealthy })
+                {
+                    continue;
+                }
+
+                if (current.Status == IntegrationHealthStatus.Quarantined)
+                {
+                    recent.Quarantined = true;
+                    if (!retried)
+                    {
+                        continue;
+                    }
+                }
+                else if (recent.Quarantined)
+                {
+                    recentSearches.Remove(connection.Id.ToString());
+                    mostlyFailing = false;
+                }
+
+                var recordedAt = timeProvider.GetUtcNow().UtcDateTime;
+                var changedDuringSearch = current.ConsecutiveFailures != connection.ConsecutiveFailures;
+                var countedRecently = current.ConsecutiveFailures > 0 &&
+                    current.Status != IntegrationHealthStatus.Quarantined &&
+                    current.LastChecked + QuarantineFailureInterval > recordedAt;
+                var alreadyRecorded = answered
+                    ? !failed && current.ConsecutiveFailures == 0
+                    : (!mostlyFailing || retried) && (changedDuringSearch || countedRecently);
+                if (alreadyRecorded)
+                {
+                    continue;
+                }
+
+                var consecutiveFailures = answered
+                    ? 0
+                    : Math.Max(current.ConsecutiveFailures + 1, mostlyFailing ? QuarantineThreshold : 0);
+                var status = failed switch
+                {
+                    true when consecutiveFailures >= QuarantineThreshold => IntegrationHealthStatus.Quarantined,
+                    true => IntegrationHealthStatus.Degraded,
+                    false when current.Status == IntegrationHealthStatus.Quarantined =>
+                        IntegrationHealthStatus.Healthy,
+                    false => current.Status,
+                };
                 var patched = await indexerRepository
                     .PatchConnectionAsync(
                         new IndexerConnectionPatch
                         {
-                            Id = connectionId,
-                            Status = new() { Value = IntegrationHealthStatus.Degraded },
-                            LastChecked = new() { Value = failedAt },
-                            LastError = new() { Value = error },
+                            Id = connection.Id,
+                            Status = new() { Value = status },
+                            LastChecked = new() { Value = recordedAt },
+                            LastError = new()
+                            {
+                                Value = status == IntegrationHealthStatus.Healthy ? null : error ?? current.LastError,
+                            },
+                            ConsecutiveFailures = new() { Value = consecutiveFailures },
                         },
                         null,
                         cancellationToken)
                     .ConfigureAwait(false);
 
-                if (patched && connection.Status != IntegrationHealthStatus.Degraded)
+                if (patched && answered && retried)
+                {
+                    recentSearches.Remove(connection.Id.ToString());
+                }
+
+                if (patched && status == IntegrationHealthStatus.Quarantined)
+                {
+                    recent.Quarantined = true;
+                    logger.LogWarning(
+                        "The query executor quarantined indexer connection {ConnectionName} ({ConnectionId}) for " +
+                        "{Cooldown} after {ConsecutiveFailures} consecutive failures",
+                        connection.Name,
+                        connection.Id,
+                        QuarantineCooldown(consecutiveFailures),
+                        consecutiveFailures);
+                }
+
+                if (patched && current.Status != status)
                 {
                     await eventBus.PublishAsync(
                         IntegrationEventBuilder.BuildIntegrationHealthChangedEvent(
                             connection.IndexerId,
                             "indexer",
-                            connection.Status.ToString(),
-                            IntegrationHealthStatus.Degraded.ToString()),
+                            current.Status.ToString(),
+                            status.ToString()),
                         cancellationToken).ConfigureAwait(false);
                 }
             }
@@ -1893,8 +2082,8 @@ internal sealed class ReleaseSearchQueryExecutor(
             {
                 logger.LogWarning(
                     ex,
-                    "The query executor failed to write the search error on indexer connection {ConnectionId}",
-                    connectionId);
+                    "The query executor failed to write the search outcome on indexer connection {ConnectionId}",
+                    connection.Id);
             }
         }
     }
@@ -2091,10 +2280,12 @@ internal sealed class ReleaseSearchQueryExecutor(
         Indexer? Indexer,
         IIndexerIntegration? Integration,
         bool Applicable,
+        bool Quarantined,
         IReadOnlyList<PlannedRoute> Routes)
     {
         public bool BaseCanExecute => Connection.Enabled &&
             Connection.Status != IntegrationHealthStatus.Unhealthy &&
+            !Quarantined &&
             Indexer is not null &&
             Integration is not null;
 
@@ -2110,7 +2301,9 @@ internal sealed class ReleaseSearchQueryExecutor(
                         ? "content-type-not-applicable"
                         : !Routes.Any(route => route.Supported)
                             ? "query-not-supported"
-                            : null;
+                            : Quarantined
+                                ? QuarantinedReason
+                                : null;
     }
 
     private sealed record RouteExecution(
@@ -2175,6 +2368,7 @@ internal sealed class ReleaseSearchQueryExecutor(
         IReadOnlyList<EvaluatedRelease> Results,
         IReadOnlyList<ReleaseSearchPhase> ExecutedRoutes,
         bool Attempted,
+        bool Answered,
         string? Failure,
         int RawCount);
 
@@ -2185,6 +2379,26 @@ internal sealed class ReleaseSearchQueryExecutor(
         int Coverage)
     {
         internal bool Satisfies(int maximumResults) => Coverage >= maximumResults;
+    }
+
+    private sealed class RecentSearches
+    {
+        private readonly Lock _lock = new();
+        private int _searches;
+        private int _failures;
+
+        internal bool Quarantined { get; set; }
+
+        internal bool Add(bool failed)
+        {
+            lock (_lock)
+            {
+                _searches++;
+                _failures += failed ? 1 : 0;
+                return _searches >= QuarantineShareMinimumSearches &&
+                    _failures >= _searches * QuarantineFailureShare;
+            }
+        }
     }
 
     private sealed class CachedRouteState(CachedRouteResult result)
@@ -2219,11 +2433,13 @@ internal sealed class ReleaseSearchQueryExecutor(
         }
     }
 
-    private sealed class RouteCachePopulationException(bool attempted, string failure)
+    private sealed class RouteCachePopulationException(bool attempted, string failure, bool unreachable)
         : Exception
     {
         internal bool Attempted { get; } = attempted;
 
         internal string Failure { get; } = failure;
+
+        internal bool Unreachable { get; } = unreachable;
     }
 }
