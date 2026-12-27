@@ -528,7 +528,7 @@ internal sealed partial class FileSystem(
             if (OperatingSystem.IsWindowsVersionAtLeast(6, 2))
             {
                 using var handle = PInvoke.CreateFile(
-                    path,
+                    FileSystemPath.ToExtendedWindowsPath(path),
                     0,
                     FILE_SHARE_MODE.FILE_SHARE_READ |
                         FILE_SHARE_MODE.FILE_SHARE_WRITE |
@@ -766,7 +766,8 @@ internal sealed partial class FileSystem(
 
             if (OperatingSystem.IsWindowsVersionAtLeast(6, 2))
             {
-                if (!PInvoke.GetDiskFreeSpaceEx(resolvedPath, out var free, out var total, out _) ||
+                if (!PInvoke.GetDiskFreeSpaceEx(
+                        FileSystemPath.ToExtendedWindowsPath(resolvedPath), out var free, out var total, out _) ||
                     free > long.MaxValue ||
                     total > long.MaxValue)
                 {
@@ -804,6 +805,7 @@ internal sealed partial class FileSystem(
     [SupportedOSPlatform("windows6.2")]
     private static string? ReadWindowsCapacityVolumeId(string path)
     {
+        path = FileSystemPath.ToExtendedWindowsPath(path);
         Span<char> mountPath = new char[Math.Max(path.Length + 2, 260)];
         Span<char> volumeName = stackalloc char[50];
         if (PInvoke.GetVolumePathName(path, mountPath) && PInvoke.GetVolumeNameForVolumeMountPoint(

@@ -425,7 +425,7 @@ internal sealed class DownloadImportItemJob(
 
     private static string BuildBackupPath(string target, Guid downloadId)
     {
-        return $"{target}.magpie-replace-{downloadId:N}.orig";
+        return FileSystemPath.ReplacementBackupPath(target, downloadId.ToString("N"));
     }
 
     internal static string? FindPrimary(string sidecarPath, IReadOnlyList<string> primaryPaths)
@@ -1974,7 +1974,12 @@ internal sealed class DownloadImportItemJob(
                 var preview = await contentFileService
                     .PreviewRenameAsync(boundItemId, new(source), mediaInfo, cancellationToken)
                     .ConfigureAwait(false);
-                destination = preview.Rename.FullName;
+                var sourceStemLength = Path.GetFileNameWithoutExtension(source).Length;
+                var sidecarSuffixes = acceptedFiles
+                    .Where(file => !primaryPaths.Contains(file) &&
+                        PathComparer.Equals(FindPrimary(file, primaryCandidates), source))
+                    .Select(file => Path.GetFileName(file)[sourceStemLength..]);
+                destination = FileSystemPath.ReserveSidecarSuffixes(preview.Rename.FullName, sidecarSuffixes);
                 primaryDestinations[source] = destination;
             }
             else
@@ -1997,6 +2002,11 @@ internal sealed class DownloadImportItemJob(
         }
 
         plannedOps = RemoveDuplicatePlannedOperations(plannedOps, downloadId);
+        foreach (var operation in plannedOps)
+        {
+            FileSystemPath.ValidateComponents(operation.Destination);
+        }
+
         if (dryRun)
         {
             return new ImportOperation

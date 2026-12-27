@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -1455,6 +1456,71 @@ public sealed class DownloadImportItemJobTests
                 It.IsAny<MediaFile>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
             _downloadRepository.Verify(repository => repository.MarkImportingAsync(
                 It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+    }
+
+    [TestCase("x", 251)]
+    [TestCase("界", 80)]
+    public async Task ExecuteAsync_ReservesTheSidecarSuffix_WhenThePrimaryNameFillsAComponent(
+        string character, int repeat)
+    {
+        // Arrange
+        _registry.Setup(registry => registry.GetDefinitionFor("type-a")).Returns(new ContentTypeDefinition
+        {
+            Slug = "type-a",
+            DisplayName = "Type A",
+            LevelDefinitions =
+            [
+                new()
+                {
+                    Slug = "leaf",
+                    DisplayName = "Leaf",
+                    CustomMetadataFields = [],
+                    AcceptedFileTypes = [".mkv"],
+                    AcceptedSidecarTypes = [".srt"]
+                }
+            ]
+        });
+        _fileSystem.Setup(files => files.MatchesAnyFileTypeAsync(
+                It.IsAny<string>(), It.IsAny<IReadOnlyList<string>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string path, IReadOnlyList<string>? types, CancellationToken _) =>
+                types?.Any(type => path.EndsWith(type, StringComparison.OrdinalIgnoreCase)) == true);
+        _fileSystem.Setup(files => files.DirectoryExists("/downloads/new.mkv")).Returns(true);
+        _fileSystem.Setup(files => files.EnumerateFiles("/downloads/new.mkv"))
+            .Returns(["/downloads/Movie.mkv", "/downloads/Movie.en.forced.srt"]);
+        var name = string.Concat(Enumerable.Repeat(character, repeat));
+        _contentFiles.Setup(service => service.PreviewRenameAsync(
+                _node.Id, It.IsAny<FileInfo>(), It.IsAny<MediaInfo?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ContentRename
+            {
+                Original = new FileInfo("/downloads/Movie.mkv"),
+                Rename = new FileInfo(Path.Combine("/library", name + ".mkv")),
+                Item = _node
+            });
+        var destinations = new List<string>();
+        _auditRecords.Setup(repository => repository.CreateAsync(
+                It.Is<AuditRecord>(record => record.Operation == "ImportDryRun"), It.IsAny<CancellationToken>()))
+            .Callback<AuditRecord, CancellationToken>((record, _) =>
+                destinations.Add(record.Detail![(record.Detail!.IndexOf(" -> ", StringComparison.Ordinal) + 4)..]))
+            .ReturnsAsync((AuditRecord record, CancellationToken _) => record);
+        var context = _jobContext with
+        {
+            Parameters = new Dictionary<string, string>(_jobContext.Parameters) { ["dryRun"] = "true" }
+        };
+
+        // Act
+        await _subject.ExecuteAsync(context).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(destinations, Has.Count.EqualTo(2));
+            Assert.That(destinations.All(path => Encoding.UTF8.GetByteCount(Path.GetFileName(path)) <= 255), Is.True);
+            var primary = destinations.Single(path => path.EndsWith(".mkv", StringComparison.Ordinal));
+            var sidecar = destinations.Single(path => path.EndsWith(".srt", StringComparison.Ordinal));
+            Assert.That(Path.GetFileName(sidecar),
+                Is.EqualTo(Path.GetFileNameWithoutExtension(primary) + ".en.forced.srt"));
+            _fileSystem.Verify(files => files.Move(It.IsAny<string>(), It.IsAny<string>(), false), Times.Never);
         }
     }
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -45,6 +46,35 @@ public sealed class ContentFileServiceTests
     private RootFolder _rootFolder = null!;
     private ContentHierarchyItem _leaf = null!;
     private IContentFileService _subject = null!;
+
+    [TestCase("x", 300)]
+    [TestCase("界", 120)]
+    [TestCase("😀", 80)]
+    public async Task PreviewRenameAsync_PreservesExtensionsAndDistinctNames_WhenGeneratedNamesAreTooLong(
+        string character, int repeat)
+    {
+        // Arrange
+        var name = string.Concat(Enumerable.Repeat(character, repeat));
+        _leaf.Name = name;
+        var original = new FileInfo(Path.Combine(_rootFolder.Path, "incoming", name + ".mkv"));
+
+        // Act
+        var first = await _subject.PreviewRenameAsync(_leaf.Id, original).ConfigureAwait(false);
+        var second = await _subject.PreviewRenameAsync(
+            _leaf.Id, new FileInfo(Path.Combine(_rootFolder.Path, "incoming", name + "other.mkv")))
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.Rename.Extension, Is.EqualTo(".mkv"));
+            Assert.That(first.Rename.Name, Has.Length.LessThanOrEqualTo(255));
+            Assert.That(Encoding.UTF8.GetByteCount(first.Rename.Name), Is.LessThanOrEqualTo(255));
+            Assert.That(Encoding.UTF8.GetByteCount(first.Rename.Directory!.Name), Is.LessThanOrEqualTo(255));
+            Assert.That(first.Rename.FullName, Is.Not.EqualTo(second.Rename.FullName));
+            Assert.That(first.Rename.Name, Does.Not.Contain("\uFFFD"));
+        }
+    }
 
     [SetUp]
     public void SetUp()

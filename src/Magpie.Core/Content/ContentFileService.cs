@@ -131,7 +131,6 @@ internal sealed class ContentFileService(
         @"([._])\1+|\s{2,}",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    private const int MaxSegmentLength = 255;
     private const char SanitizationReplacement = '_';
     private const string StagedExtension = ".partial";
 
@@ -807,7 +806,7 @@ internal sealed class ContentFileService(
             .ConfigureAwait(false);
         using var paths = fileSystem.AcquireImportPaths(
             source is null ? [realPath, stagedPath] : [source.FilePath, realPath, stagedPath]);
-        var backupPath = $"{realPath}.magpie-replace-{lineage}.orig";
+        var backupPath = FileSystemPath.ReplacementBackupPath(realPath, lineage);
         if (source is not null && fileSystem.PathsEqual(realPath, source.FilePath))
         {
             return await ReplaceInPlaceAsync(
@@ -2026,7 +2025,7 @@ internal sealed class ContentFileService(
                     .Select(directory => new ContentPathPlanDirectory
                     {
                         LevelSlug = directory.LevelSlug,
-                        Name = NormalizeContentPath(directory.Name.NormalizeContentPathSegment())
+                        Name = NormalizeContentPath(directory.Name.NormalizeContentPathSegment(), fileName: false)
                     })
                     .Where(directory => directory.Name.Length > 0)
                     .ToArray();
@@ -2066,7 +2065,7 @@ internal sealed class ContentFileService(
         return NormalizeContentPath(relativeFilePath);
     }
 
-    private static string NormalizeContentPath(string logicalPath)
+    private static string NormalizeContentPath(string logicalPath, bool fileName = true)
     {
         if (string.IsNullOrWhiteSpace(logicalPath))
         {
@@ -2074,8 +2073,10 @@ internal sealed class ContentFileService(
         }
 
         var segments = new List<string>();
-        foreach (var raw in logicalPath.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries))
+        var rawSegments = logicalPath.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        for (var index = 0; index < rawSegments.Length; index++)
         {
+            var raw = rawSegments[index];
             var sanitizedCharacters = raw.Select(character =>
                 character is '\\' or '/' or ':' or '*' or '?' or '"' or '<' or '>' or '|' ||
                     char.IsControl(character)
@@ -2085,10 +2086,8 @@ internal sealed class ContentFileService(
                 ' ',
                 new string(sanitizedCharacters)
                     .Split(' ', StringSplitOptions.RemoveEmptyEntries)).TrimEnd('.');
-            if (sanitized.Length > MaxSegmentLength)
-            {
-                sanitized = sanitized[..MaxSegmentLength].TrimEnd(' ', '.');
-            }
+            sanitized = FileSystemPath.LimitSegment(
+                sanitized, preserveExtension: fileName && index == rawSegments.Length - 1);
 
             if (IsWindowsReservedName(sanitized))
             {
@@ -3315,7 +3314,7 @@ internal sealed class ContentFileService(
         var relative = rendered.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
         if (Path.IsPathRooted(relative) || relative.Split(Path.DirectorySeparatorChar).Any(segment =>
             string.IsNullOrWhiteSpace(segment) || segment is "." or ".." ||
-            segment.IndexOfAny(InvalidPathChars) >= 0 || segment.Length > MaxSegmentLength ||
+            segment.IndexOfAny(InvalidPathChars) >= 0 || !FileSystemPath.FitsSegment(segment) ||
             segment.EndsWith('.') || segment.EndsWith(' ')))
         {
             throw new ArgumentException("The rename mask produces an invalid relative file path.");
@@ -3593,6 +3592,15 @@ internal sealed class ContentFileService(
 
     private string? ValidateMove(string original, string destination)
     {
+        try
+        {
+            FileSystemPath.ValidateComponents(destination);
+        }
+        catch (PathTooLongException ex)
+        {
+            return ex.Message;
+        }
+
         if (!fileSystem.FileExists(original))
         {
             return "The source file does not exist.";
