@@ -132,8 +132,8 @@ describe('calculateHealthCounts', () => {
         });
     });
 
-    it('counts unknown status as unknown', () => {
-        const items = [makeHealthItem('Unknown')];
+    it.each(['Unknown', 'Quarantined'])('counts %s status as unknown', (status) => {
+        const items = [makeHealthItem(status)];
         expect(calculateHealthCounts(items)).toEqual({
             healthy: 0,
             unhealthy: 0,

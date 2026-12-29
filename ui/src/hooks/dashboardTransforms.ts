@@ -107,6 +107,7 @@ function accumulateStatus(counts: HealthCounts, status: string | null | undefine
         case 'Stale':
             counts.stale++;
             break;
+        case 'Quarantined':
         case 'Unknown':
         default:
             counts.unknown++;
