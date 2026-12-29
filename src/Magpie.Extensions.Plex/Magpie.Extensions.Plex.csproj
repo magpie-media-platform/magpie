@@ -16,11 +16,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Magpie.MediaServers\Magpie.MediaServers.csproj" PrivateAssets="all" />
     <ProjectReference Include="..\Magpie.Sdk\Magpie.Sdk.csproj" />
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Include="..\Shared\MediaServers\*.cs" Link="%(Filename)%(Extension)" />
     <EmbeddedResource Include="Assets\**\*.js" />
   </ItemGroup>
 

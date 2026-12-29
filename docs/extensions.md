@@ -14,7 +14,7 @@ A content type defines how a kind of media is organized and which files it accep
 
 ## Connecting services and inspecting files
 
-These connect Magpie to [services](administration/storage-and-services.md#service-roles). See [Cardigann](../src/Magpie.Extensions.Cardigann/README.md) for indexers, [qBittorrent](../src/Magpie.Extensions.Qbittorrent/README.md) for downloads, [Jellyfin](../src/Magpie.Extensions.Jellyfin/README.md), [Plex](../src/Magpie.Extensions.Plex/README.md), and [Emby](../src/Magpie.Extensions.Emby/README.md) for media servers, and [MediaInfo (FFprobe)](../src/Magpie.Extensions.MediaInfo.FFProbe/README.md) for reading file details.
+These connect Magpie to [services](administration/storage-and-services.md#service-roles). See [Cardigann](../src/Magpie.Extensions.Cardigann/README.md), [Newznab](../src/Magpie.Extensions.Newznab/README.md), and [Torznab](../src/Magpie.Extensions.Torznab/README.md) for indexers, [qBittorrent](../src/Magpie.Extensions.Qbittorrent/README.md), [Transmission](../src/Magpie.Extensions.Transmission/README.md), [Deluge](../src/Magpie.Extensions.Deluge/README.md), and [SABnzbd](../src/Magpie.Extensions.Sabnzbd/README.md) for downloads, [Jellyfin](../src/Magpie.Extensions.Jellyfin/README.md), [Plex](../src/Magpie.Extensions.Plex/README.md), and [Emby](../src/Magpie.Extensions.Emby/README.md) for media servers, and [MediaInfo (FFprobe)](../src/Magpie.Extensions.MediaInfo.FFProbe/README.md) for reading file details.
 
 ## Sign-in
 

@@ -8,7 +8,7 @@ using Magpie.Models.Data;
 
 using Microsoft.Extensions.Logging;
 
-namespace Magpie.Extensions.MediaServers;
+namespace Magpie.MediaServers;
 
 internal static class LibraryMappings
 {

@@ -52,7 +52,7 @@ A failed test marks a connection Degraded. An authentication, not-found, or fata
 
 Indexers instead become Quarantined after 3 consecutive failed searches or transient test failures, with search failures counted at most once every 5 minutes. They also become Quarantined when at least 90% of their searches within 10 minutes fail, with a minimum of 10 searches. Searches skip a Quarantined indexer during its cooldown (5 minutes, then 15 minutes, 30 minutes, and up to 1 hour on further failures) before allowing a single search to retry it. Quarantine clears when a retry succeeds, testing the saved connection succeeds, or you save its settings.
 
-For indexer definitions, see [Cardigann](../../src/Magpie.Extensions.Cardigann/README.md).
+For indexer definitions, see [Cardigann](../../src/Magpie.Extensions.Cardigann/README.md). For Usenet indexers, see [Newznab](../../src/Magpie.Extensions.Newznab/README.md). For Jackett and Prowlarr, see [Torznab](../../src/Magpie.Extensions.Torznab/README.md).
 
 ## Remote paths
 

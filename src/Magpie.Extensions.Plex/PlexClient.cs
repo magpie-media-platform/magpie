@@ -8,8 +8,8 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-using Magpie.Extensions.MediaServers;
 using Magpie.Extensions.Plex.Models;
+using Magpie.MediaServers;
 
 using Microsoft.Extensions.Logging;
 

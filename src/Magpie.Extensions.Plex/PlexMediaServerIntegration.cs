@@ -9,7 +9,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-using Magpie.Extensions.MediaServers;
+using Magpie.MediaServers;
 using Magpie.Models;
 using Magpie.Models.Api;
 using Magpie.Models.Data;

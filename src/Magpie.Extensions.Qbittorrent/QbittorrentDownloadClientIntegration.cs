@@ -287,11 +287,20 @@ internal sealed class QbittorrentDownloadClientIntegration(
                 $"Release {release.Title} InfoUrl scheme {release.InfoUrl.Scheme} is not supported.");
         }
 
-        var (torrentBytes, contentType) = await DefaultDownloadTorrentBytesAsync(
+        var (torrentBytes, contentType, magnet) = await DefaultDownloadTorrentBytesAsync(
             release.InfoUrl,
             context,
             cancellationToken)
             .ConfigureAwait(false);
+        if (magnet is not null)
+        {
+            return await DownloadReleaseAsync(
+                release with { InfoUrl = magnet },
+                context,
+                settings,
+                cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         var fileName = InferTorrentFileName(release.InfoUrl);
         string? resolvedHash;
@@ -382,7 +391,7 @@ internal sealed class QbittorrentDownloadClientIntegration(
             : $"The indexer returned a file that is not a valid .torrent {details}.");
     }
 
-    private async Task<(byte[] Bytes, string? ContentType)> DefaultDownloadTorrentBytesAsync(
+    private async Task<(byte[] Bytes, string? ContentType, Uri? Magnet)> DefaultDownloadTorrentBytesAsync(
         Uri torrentUrl,
         ReleaseGrabContext context,
         CancellationToken cancellationToken)
@@ -393,6 +402,11 @@ internal sealed class QbittorrentDownloadClientIntegration(
             : null;
         using var response = payload ?? await client.GetAsync(torrentUrl, cancellationToken)
             .ConfigureAwait(false);
+        if (response.Headers.Location is { IsAbsoluteUri: true, Scheme: "magnet" } magnet)
+        {
+            return ([], null, magnet);
+        }
+
         var contentType = response.Content.Headers.ContentType?.MediaType;
         var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
@@ -400,7 +414,7 @@ internal sealed class QbittorrentDownloadClientIntegration(
             throw RejectInvalidTorrent(bytes, contentType, (int)response.StatusCode);
         }
 
-        return (bytes, contentType);
+        return (bytes, contentType, null);
     }
 
     public async Task<DownloadInfo> GetDownloadAsync(

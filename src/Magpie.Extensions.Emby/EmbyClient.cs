@@ -9,7 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Magpie.Extensions.Emby.Models;
-using Magpie.Extensions.MediaServers;
+using Magpie.MediaServers;
 
 using Microsoft.Extensions.Logging;
 

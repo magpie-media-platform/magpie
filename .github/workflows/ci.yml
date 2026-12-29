@@ -21,6 +21,7 @@ env:
   EXTENSION_PROJECTS: >-
     Magpie.Extensions.Books
     Magpie.Extensions.Cardigann
+    Magpie.Extensions.Deluge
     Magpie.Extensions.Emby
     Magpie.Extensions.Jellyfin
     Magpie.Extensions.Ldap
@@ -28,11 +29,15 @@ env:
     Magpie.Extensions.Movies
     Magpie.Extensions.Music
     Magpie.Extensions.MusicBrainz
+    Magpie.Extensions.Newznab
     Magpie.Extensions.OpenIdConnect
     Magpie.Extensions.OpenLibrary
     Magpie.Extensions.Plex
     Magpie.Extensions.Qbittorrent
+    Magpie.Extensions.Sabnzbd
     Magpie.Extensions.Tmdb
+    Magpie.Extensions.Torznab
+    Magpie.Extensions.Transmission
     Magpie.Extensions.Tv
     Magpie.Extensions.Tvmaze
     Magpie.Extensions.Wikidata

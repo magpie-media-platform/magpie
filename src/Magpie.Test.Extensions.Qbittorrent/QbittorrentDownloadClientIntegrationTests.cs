@@ -608,6 +608,43 @@ public class QbittorrentDownloadClientIntegrationTests
     }
 
     [Test]
+    public async Task DownloadReleaseAsync_AddsTheMagnet_WhenTheIndexerRedirectsToOne()
+    {
+        // Arrange
+        var payload = new HttpResponseMessage(HttpStatusCode.MovedPermanently);
+        payload.Headers.Location = new Uri("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Example");
+        _indexerService
+            .Setup(service => service.FetchPayloadAsync(
+                Guid.Parse("0e0d6a41-5e44-4f5f-9a51-7a2f6b0c0001"),
+                new Uri("http://prowlarr:9696/1/download?apikey=&link=abc"),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(payload);
+        _client.Setup(client => client.AddMagnetAsync(
+                It.IsAny<QbittorrentSettings>(),
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Example",
+                It.IsAny<string?>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        var release = new Release
+        {
+            Title = "Magnet Release",
+            Protocol = "torrent",
+            InfoUrl = new Uri("http://prowlarr:9696/1/download?apikey=&link=abc"),
+        };
+        var context = new ReleaseGrabContext
+        {
+            IndexerConnectionId = Guid.Parse("0e0d6a41-5e44-4f5f-9a51-7a2f6b0c0001"),
+        };
+
+        // Act
+        var result = await _integration.DownloadReleaseAsync(release, context, AnonymousSettings, default)
+            .ConfigureAwait(false);
+
+        // Assert
+        Assert.That(result.ExternalId, Is.EqualTo("0123456789abcdef0123456789abcdef01234567"));
+    }
+
+    [Test]
     public async Task DownloadReleaseAsync_FetchesTheTorrentUrl_WhenThePayloadNeedsNoSession()
     {
         // Arrange

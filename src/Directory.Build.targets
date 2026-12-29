@@ -18,9 +18,10 @@
     <None Include="logo.png" Pack="true" PackagePath="\" />
   </ItemGroup>
 
-  <Target Name="PackExtensionDependencies" DependsOnTargets="ResolvePackageAssets">
+  <Target Name="PackExtensionDependencies" DependsOnTargets="ResolvePackageAssets;ResolveReferences">
     <ItemGroup>
       <BuildOutputInPackage Include="@(RuntimeCopyLocalItems)" />
+      <BuildOutputInPackage Include="@(ReferenceCopyLocalPaths->WithMetadataValue('ReferenceSourceTarget', 'ProjectReference')->WithMetadataValue('PrivateAssets', 'all')->WithMetadataValue('Extension', '.dll'))" />
     </ItemGroup>
   </Target>
 

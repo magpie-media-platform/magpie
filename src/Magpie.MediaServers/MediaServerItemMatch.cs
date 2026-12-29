@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-namespace Magpie.Extensions.MediaServers;
+namespace Magpie.MediaServers;
 
 internal sealed class MediaServerItemMatch
 {
