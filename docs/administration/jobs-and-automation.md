@@ -66,7 +66,7 @@ Retries do not fix problems that need a configuration change, such as bad creden
 
 ## Canceling or investigating stalled work
 
-Cancelling requires Manager or higher. External work can run a little longer, and file operations that already completed stay in place. In a cluster, [Clustering](clustering.md#investigating-a-disconnection) covers a missed cancellation signal.
+Cancelling requires Manager or higher. External work can run a little longer, and file operations that already completed stay in place. In a cluster, [Clustering](clustering.md#investigating-a-disconnection) covers a cancelled job that keeps running.
 
 Queued work can be waiting for a free worker, a delayed retry, or a node that can start jobs. After a node fails, recovery can create another attempt, so check the result of the earlier operation before submitting a duplicate import or download. The worker count and stale-work limits are in the [configuration reference](../reference/configuration.md#background-work).
 

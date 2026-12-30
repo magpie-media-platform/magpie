@@ -64,7 +64,7 @@ Duration values use `[d.]hh:mm:ss`.
 | `Jobs:JobTypes` | Empty list: all job types | Job types that this node runs. |
 | `Jobs:ConcurrencyLimits` | Empty | Maximum number of concurrent executions, keyed by job type. It applies only to a job type whose specification declares a concurrency limit. The built-in `ReleaseSearchItem` job runs 8 queued searches at once on each node. A search that a user starts immediately does not count. Magpie rejects a value below 1. |
 | `Jobs:MlfqQuanta` | Four unset entries | Timing overrides for each [job scheduler level](#scheduler-levels). |
-| `Jobs:RunningStaleCutoff` | `00:03:00` | Heartbeat age at which a running execution becomes stale. |
+| `Jobs:RunningStaleCutoff` | `00:03:00` | Heartbeat age at which a running execution becomes stale. A running job sends a heartbeat every third of this time, and at least every 30 seconds. Use the same value on all nodes. |
 | `Jobs:StaleJobCleanupInterval` | `01:00:00` | Interval between cleanups of stale executions. |
 | `Jobs:ClusteredStaleJobCleanupInterval` | `00:00:30` | Maximum cleanup interval in a cluster. |
 | `Jobs:ProgressFlushTimeout` | `00:00:30` | Maximum wait for a progress write. |

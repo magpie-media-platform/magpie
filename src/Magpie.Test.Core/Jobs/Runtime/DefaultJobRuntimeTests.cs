@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Magpie.Abstractions;
 using Magpie.Abstractions.Jobs;
 using Magpie.Abstractions.Repositories;
+using Magpie.Core.Config;
 using Magpie.Core.Jobs.Runtime;
 using Magpie.Models;
 using Magpie.Models.Data;
@@ -44,6 +45,7 @@ public sealed class DefaultJobRuntimeTests
     private Mock<IServiceProvider> _serviceProvider = null!;
     private JobShutdownSignal _shutdownSignal = null!;
     private JobSpec _spec = null!;
+    private FakeTimeProvider _time = null!;
     private IJobRuntime _subject = null!;
 
     [SetUp]
@@ -149,6 +151,7 @@ public sealed class DefaultJobRuntimeTests
             DataRoot: string.Empty,
             StartedAt: DateTime.UtcNow);
 
+        _time = new FakeTimeProvider();
         _subject = new DefaultJobRuntime(
             jobScopes.Object,
             scopeFactory.Object,
@@ -157,7 +160,8 @@ public sealed class DefaultJobRuntimeTests
             Mock.Of<IEventBus>(),
             _shutdownSignal,
             _migrationState,
-            new FakeTimeProvider(),
+            new JobRuntimeOptions { RunningStaleCutoff = TimeSpan.FromSeconds(9) },
+            _time,
             NullLogger<DefaultJobRuntime>.Instance);
     }
 
@@ -167,6 +171,40 @@ public sealed class DefaultJobRuntimeTests
         _handlerRelease.TrySetResult();
         _subject.Dispose();
         _hostStopping.Dispose();
+    }
+
+    [Test]
+    public async Task ExecuteAsync_SendsAHeartbeatEveryThirdOfTheStaleCutoff_WhenTheCutoffIsShort()
+    {
+        // Arrange
+        var heartbeat = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _executions
+            .Setup(repository => repository.GetByIdAsync(_execution.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(_execution);
+        _executions
+            .Setup(repository => repository.TouchHeartbeatAsync(_execution.Id, NodeId, It.IsAny<CancellationToken>()))
+            .Callback(() => heartbeat.TrySetResult())
+            .ReturnsAsync(true);
+        _handler
+            .Setup(handler => handler.ExecuteAsync(It.IsAny<JobContext>(), It.IsAny<CancellationToken>()))
+            .Returns(async (JobContext _, CancellationToken cancellationToken) =>
+            {
+                _handlerEntered.TrySetResult();
+                await _handlerRelease.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            });
+        var run = _subject.ExecuteAsync(_execution.Id);
+        await _handlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+
+        // Act
+        _time.Advance(TimeSpan.FromSeconds(3));
+        await heartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        _handlerRelease.TrySetResult();
+        await run.ConfigureAwait(false);
+
+        // Assert
+        _executions.Verify(
+            repository => repository.TouchHeartbeatAsync(_execution.Id, NodeId, It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 
     [Test]
@@ -896,6 +934,7 @@ public sealed class DefaultJobRuntimeTests
             Mock.Of<IEventBus>(),
             _shutdownSignal,
             _migrationState,
+            new JobRuntimeOptions(),
             new FakeTimeProvider(),
             NullLogger<DefaultJobRuntime>.Instance);
 

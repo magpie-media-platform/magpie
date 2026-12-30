@@ -324,6 +324,7 @@ public static class MagpieCoreServiceCollectionExtensions
         services.AddHostedService<ClusterBackplaneBackgroundService>();
         services.AddHostedService<EventDispatchBackgroundService>();
         services.AddHostedService<ExtensionActivationBackgroundService>();
+        services.AddHostedService<JobCancellationBackgroundService>();
         if (jobRunner)
         {
             services.AddHostedService<JobRuntimeBackgroundService>();
