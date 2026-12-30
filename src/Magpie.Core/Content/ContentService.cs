@@ -184,6 +184,7 @@ internal sealed class ContentService(
         }
 
         await ValidateReferencesAsync(patch, cancellationToken).ConfigureAwait(false);
+        await ValidateRootFolderTypeAsync(contentHierarchyItemId, patch, cancellationToken).ConfigureAwait(false);
 
         if (patch.Path is not null)
         {
@@ -724,6 +725,26 @@ internal sealed class ContentService(
                 .ConfigureAwait(false) is null)
         {
             throw new MagpieException($"Quality tier list {qualityTierListId} does not exist.");
+        }
+    }
+
+    private async Task ValidateRootFolderTypeAsync(
+        Guid contentHierarchyItemId,
+        ContentHierarchyItemPatch patch,
+        CancellationToken cancellationToken)
+    {
+        if (patch.RootFolderId?.Value is not { } rootFolderId)
+        {
+            return;
+        }
+
+        var rootFolder = await rootFolderRepository.GetByIdAsync(rootFolderId, cancellationToken)
+            .ConfigureAwait(false);
+        var item = await contentHierarchyItemRepository.GetByIdAsync(contentHierarchyItemId, cancellationToken)
+            .ConfigureAwait(false);
+        if (rootFolder is not null && item is not null && rootFolder.ContentType != item.ContentType)
+        {
+            throw new MagpieException($"Root folder {rootFolderId} is not configured for {item.ContentType}.");
         }
     }
 

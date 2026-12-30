@@ -103,6 +103,11 @@ public sealed record JobSpec
     public IReadOnlyList<string> CoalesceTrueWinsFields { get; set; } = [];
 
     /// <summary>
+    /// The parameters whose values must match for queued executions to coalesce.
+    /// </summary>
+    public IReadOnlyList<string> CoalesceMatchingFields { get; init; } = [];
+
+    /// <summary>
     /// The parameters that coalescing removes to widen an execution.
     /// </summary>
     public IReadOnlyList<string> CoalesceWideningFields { get; set; } = [];

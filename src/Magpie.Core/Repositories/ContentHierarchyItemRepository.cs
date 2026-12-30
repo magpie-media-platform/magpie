@@ -1478,6 +1478,12 @@ internal sealed class ContentHierarchyItemRepository(
             var result = await transactionManager.ExecuteWithTransactionAsync(
                 async _ =>
                 {
+                    if (patch.Patch.RootFolderId?.Value is { } rootFolderId)
+                    {
+                        await ValidateRootFolderAsync(rootFolderId, targetIds, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
                     await CreateMissingTagsAsync(patch.Patch.Tags?.Add, cancellationToken).ConfigureAwait(false);
                     var now = _time.GetUtcNow().UtcDateTime;
                     foreach (var id in targetIds)
@@ -1529,6 +1535,25 @@ internal sealed class ContentHierarchyItemRepository(
         }
 
         return uri;
+    }
+
+    private async Task ValidateRootFolderAsync(
+        Guid folderId,
+        IReadOnlyList<Guid> targetIds,
+        CancellationToken cancellationToken)
+    {
+        foreach (var ids in targetIds.Chunk(AncestryBatchSize))
+        {
+            var mismatch = await context.ContentHierarchyItems
+                .Where(item => ids.Contains(item.Id) && !context.RootFolders.Any(folder =>
+                    folder.Id == folderId && folder.ContentType == item.ContentType))
+                .Select(item => item.ContentType)
+                .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+            if (mismatch is not null)
+            {
+                throw new MagpieException($"Root folder {folderId} is not configured for {mismatch}.");
+            }
+        }
     }
 
     private async Task<IReadOnlyList<Guid>> ResolveBulkTargetIdsAsync(

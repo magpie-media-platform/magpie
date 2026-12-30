@@ -55,6 +55,7 @@ public sealed class JobExecutionRepositoryTests
     private IJobExecutionRepository _subject = null!;
     private FakeTimeProvider _timeProvider = null!;
     private ITransactionManager _transactionManager = null!;
+    private JobManager _jobManager = null!;
     private Guid _userId;
 
     [TestCase(null, "Original reason", "target")]
@@ -312,6 +313,189 @@ public sealed class JobExecutionRepositoryTests
         Assert.That(
             refreshes.Select(execution => execution.TriggerContext["event.context.content.hierarchyItemId"]),
             Is.EquivalentTo(expectedItemIds));
+    }
+
+    [TestCase("rootFolderId", false)]
+    [TestCase("contentHierarchyItemId", false)]
+    [TestCase("contentHierarchyItemId", true)]
+    public async Task ExecuteAsync_KeepsDistinctReconciliationTargetsSerialized_WhenRequestsOverlap(
+        string field,
+        bool sameRoot)
+    {
+        // Arrange
+        var root = Guid.NewGuid();
+        var firstTarget = Guid.NewGuid();
+        var secondTarget = Guid.NewGuid();
+        var firstParameters = new Dictionary<string, string> { [field] = firstTarget.ToString() };
+        var secondParameters = new Dictionary<string, string> { [field] = secondTarget.ToString() };
+        if (sameRoot)
+        {
+            firstParameters["rootFolderId"] = root.ToString();
+            secondParameters["rootFolderId"] = root.ToString();
+        }
+
+        var firstRequest = new JobEnqueueRequest { JobType = "MediaFileReconciliation", Parameters = firstParameters };
+        var secondRequest = firstRequest with { Parameters = secondParameters };
+
+        // Act
+        var first = await _jobManager.ExecuteAsync(firstRequest, default).ConfigureAwait(false);
+        var second = await _jobManager.ExecuteAsync(secondRequest, default).ConfigureAwait(false);
+        var repeated = await _jobManager.ExecuteAsync(secondRequest, default).ConfigureAwait(false);
+        var saved = await _context.JobExecutions.AsNoTracking().ToListAsync().ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second, Is.Not.EqualTo(first));
+            Assert.That(repeated, Is.EqualTo(second));
+            Assert.That(saved, Has.Count.EqualTo(2));
+            Assert.That(saved.Select(run => run.Parameters[field]),
+                Is.EquivalentTo(new[] { firstTarget.ToString("D"), secondTarget.ToString("D") }));
+            Assert.That(await _subject.TryClaimAsync(first, "worker-1").ConfigureAwait(false), Is.Not.Null);
+            Assert.That(await _subject.TryClaimAsync(second, "worker-2").ConfigureAwait(false), Is.Null);
+        }
+    }
+
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    public async Task CreateAsync_PreservesScheduledFullScan_WhenAReconciliationIsAlreadyQueued(
+        bool fromEvent,
+        bool missingEventTarget)
+    {
+        // Arrange
+        var schedule = DefaultJobTriggerCatalog.ScheduleTriggers.Single(t => t.JobType == "MediaFileReconciliation");
+        var trigger = new EventTrigger
+        {
+            JobType = schedule.JobType,
+            Scope = schedule.Scope,
+            Name = "Inspect root",
+            EventFilter = new()
+        };
+        _context.ScheduleTriggers.Add(schedule);
+        _context.EventTriggers.Add(trigger);
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+        var rootId = Guid.NewGuid().ToString("D");
+        var request = new JobEnqueueRequest
+        {
+            JobType = schedule.JobType,
+            EventTriggerId = fromEvent ? trigger.Id : null,
+            Parameters = fromEvent ? null : new Dictionary<string, string> { ["rootFolderId"] = rootId },
+            TriggerContext = fromEvent && !missingEventTarget
+                ? new Dictionary<string, string> { ["event.context.rootFolder.id"] = rootId }
+                : null
+        };
+        var first = await _jobManager.ExecuteAsync(request, default).ConfigureAwait(false);
+
+        // Act
+        var full = await _subject.CreateAsync(
+            new JobExecution
+            {
+                JobType = schedule.JobType,
+                ScheduleTriggerId = schedule.Id,
+                Scope = schedule.Scope,
+                Parameters = schedule.Parameters,
+                ExecutionMode = schedule.ExecutionMode,
+                Status = JobExecutionStatus.Queued,
+                LockPartition = _jobManager.ResolveLockPartition(schedule.JobType, new Dictionary<string, string?>())
+            },
+            _userId).ConfigureAwait(false);
+        var repeated = await _jobManager.ExecuteAsync(
+            new JobEnqueueRequest { JobType = schedule.JobType },
+            default).ConfigureAwait(false);
+
+        // Assert
+        var saved = await _context.JobExecutions.AsNoTracking().ToListAsync().ConfigureAwait(false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(full.Id, Is.Not.EqualTo(first));
+            Assert.That(full.Parameters, Is.Empty);
+            Assert.That(full.ScheduleTriggerId, Is.EqualTo(schedule.Id));
+            Assert.That(full.EventTriggerId, Is.Null);
+            Assert.That(repeated, Is.EqualTo(full.Id));
+            Assert.That(saved, Has.Count.EqualTo(2));
+            var scoped = saved.Single(run => run.Id == first);
+            var scopedRoot = fromEvent
+                ? scoped.TriggerContext.GetValueOrDefault("event.context.rootFolder.id")
+                : scoped.Parameters["rootFolderId"];
+            Assert.That(scopedRoot, Is.EqualTo(missingEventTarget ? null : rootId));
+        }
+    }
+
+    [TestCase("event.context.rootFolder.id", "rootFolderId")]
+    [TestCase("event.context.content.hierarchyItemId", "contentHierarchyItemId")]
+    public async Task ExecuteAsync_CoalescesOnlyTheSameTarget_WhenReconciliationEventsAreDeferred(
+        string eventKey,
+        string parameter)
+    {
+        // Arrange
+        var trigger = new EventTrigger
+        {
+            JobType = "MediaFileReconciliation",
+            Scope = JobScope.Administrative,
+            Name = "Inspect media",
+            EventFilter = new()
+        };
+        _context.EventTriggers.Add(trigger);
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+        var firstTarget = Guid.NewGuid().ToString("D");
+        var secondTarget = Guid.NewGuid().ToString("D");
+        var request = new JobEnqueueRequest
+        {
+            JobType = trigger.JobType,
+            EventTriggerId = trigger.Id,
+            NotBeforeAt = Now.UtcDateTime.AddSeconds(60),
+            TriggerContext = new Dictionary<string, string> { [eventKey] = firstTarget }
+        };
+
+        // Act
+        var first = await _jobManager.ExecuteAsync(request, default).ConfigureAwait(false);
+        var second = await _jobManager.ExecuteAsync(
+            request with { TriggerContext = new Dictionary<string, string> { [eventKey] = secondTarget } },
+            default).ConfigureAwait(false);
+        var repeated = await _jobManager.ExecuteAsync(
+            request with
+            {
+                Parameters = new Dictionary<string, string> { [parameter] = secondTarget },
+                NotBeforeAt = Now.UtcDateTime.AddSeconds(30)
+            },
+            default).ConfigureAwait(false);
+
+        // Assert
+        var saved = await _context.JobExecutions.AsNoTracking().ToListAsync().ConfigureAwait(false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second, Is.Not.EqualTo(first));
+            Assert.That(repeated, Is.EqualTo(second));
+            Assert.That(saved, Has.Count.EqualTo(2));
+            Assert.That(saved.Single(run => run.Id == first).NotBeforeAt, Is.EqualTo(request.NotBeforeAt));
+            Assert.That(
+                saved.Single(run => run.Id == second).NotBeforeAt,
+                Is.EqualTo(Now.UtcDateTime.AddSeconds(30)));
+        }
+    }
+
+    [Test]
+    public async Task ExecuteAsync_CoalescesReconciliationEvents_WhenNeitherHasATarget()
+    {
+        // Arrange
+        var trigger = new EventTrigger
+        {
+            JobType = "MediaFileReconciliation",
+            Scope = JobScope.Administrative,
+            Name = "Inspect media",
+            EventFilter = new()
+        };
+        _context.EventTriggers.Add(trigger);
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+        var request = new JobEnqueueRequest { JobType = trigger.JobType, EventTriggerId = trigger.Id };
+
+        // Act
+        var first = await _jobManager.ExecuteAsync(request, default).ConfigureAwait(false);
+        var second = await _jobManager.ExecuteAsync(request, default).ConfigureAwait(false);
+
+        // Assert
+        Assert.That(second, Is.EqualTo(first));
     }
 
     [TestCase("true", "item-b", "true", null, "; set flag to true, removed scope")]
@@ -810,6 +994,7 @@ public sealed class JobExecutionRepositoryTests
                 [
                     new(ContentFulfillmentReconciliationJob.Spec, typeof(ContentFulfillmentReconciliationJob)),
                     new(DownloadImportItemJob.Spec, typeof(DownloadImportItemJob)),
+                    new(MediaFileReconciliationJob.Spec, typeof(MediaFileReconciliationJob)),
                     new(MediaInfoExtractScanJob.Spec, typeof(MediaInfoExtractScanJob)),
                     new(MediaServerRefreshJob.Spec, typeof(MediaServerRefreshJob)),
                     new(ReleaseSearchItemJob.Spec, typeof(ReleaseSearchItemJob)),
@@ -817,6 +1002,18 @@ public sealed class JobExecutionRepositoryTests
                 ],
                 new JobRuntimeOptions(),
                 NullLogger<JobRegistry>.Instance));
+        JobSpec[] specs = [MediaFileReconciliationJob.Spec];
+        _jobManager = new JobManager(
+            Mock.Of<IJobRuntime>(),
+            Mock.Of<IJobRegistry>(registry => registry.ListJobSpecs() == specs),
+            _subject,
+            Mock.Of<IScheduleTriggerRepository>(),
+            Mock.Of<IEventTriggerRepository>(),
+            Mock.Of<IJobConcurrencyScheduler>(),
+            Mock.Of<IJobExecutionScopeFactory>(),
+            _timeProvider,
+            NullLogger<JobManager>.Instance,
+            _transactionManager);
     }
 
     [TearDown]

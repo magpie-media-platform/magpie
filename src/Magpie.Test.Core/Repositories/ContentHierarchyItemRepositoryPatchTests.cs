@@ -465,6 +465,72 @@ public sealed class ContentHierarchyItemRepositoryPatchTests
         }
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task BulkPatchAsync_RejectsTheEntireChange_WhenAnyTargetHasTheWrongContentType(bool byIds)
+    {
+        // Arrange
+        var movies = new RootFolder { Name = "Movies", Path = "/movies", ContentType = "movie" };
+        var music = new RootFolder
+        {
+            Name = "Music",
+            Path = "/music",
+            ContentType = "music",
+            DefaultMonitoring = MonitoringMode.Unmonitored
+        };
+        _context.RootFolders.AddRange(movies, music);
+        var album = new ContentHierarchyItem
+        {
+            MetadataContainerId = _metadataContainerId,
+            ContentType = "music",
+            Level = "album",
+            Slug = "album",
+            Name = "Album",
+            EffectiveRootFolderId = music.Id
+        };
+        var movie = new ContentHierarchyItem
+        {
+            MetadataContainer = new MetadataContainer { CreatedAt = DateTime.UtcNow },
+            ContentType = "movie",
+            Level = "movie",
+            Slug = "film",
+            Name = "Film",
+            EffectiveRootFolderId = movies.Id,
+            EffectiveMonitoring = MonitoringMode.Monitored
+        };
+        _context.ContentHierarchyItems.AddRange(album, movie);
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+        var patch = new ContentHierarchyItemPatch
+        {
+            RootFolderId = new() { Value = music.Id },
+            Monitoring = new() { Value = MonitoringMode.Unmonitored },
+            Tags = new() { Add = ["invalid-selection"] }
+        };
+
+        // Act
+        var exception = Assert.ThrowsAsync<MagpieException>(() => _subject.BulkPatchAsync(
+            new()
+            {
+                Ids = byIds ? [album.Id, movie.Id] : null,
+                Filter = byIds ? null : new(),
+                Patch = patch
+            },
+            _userId));
+
+        // Assert
+        var saved = await _context.ContentHierarchyItems.AsNoTracking().ToListAsync().ConfigureAwait(false);
+        var savedMovie = saved.Single(item => item.Id == movie.Id);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exception!.Message, Does.Contain("movie"));
+            Assert.That(saved.All(item => item.RootFolderId is null && item.Monitoring is null), Is.True);
+            Assert.That(savedMovie.EffectiveRootFolderId, Is.EqualTo(movies.Id));
+            Assert.That(savedMovie.EffectiveMonitoring, Is.EqualTo(MonitoringMode.Monitored));
+            Assert.That(await _context.Tags.AnyAsync().ConfigureAwait(false), Is.False);
+            Assert.That(await _context.AuditRecords.AnyAsync().ConfigureAwait(false), Is.False);
+        }
+    }
+
     [Test]
     public async Task BulkPatchAsync_SetsAndClearsRootFolder_WhenIdsAreProvided()
     {

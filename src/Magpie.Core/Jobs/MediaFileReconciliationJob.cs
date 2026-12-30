@@ -52,6 +52,12 @@ internal sealed class MediaFileReconciliationJob(
         OnDemand = true,
         SupportedTriggerModes = [JobTriggerMode.Manual, JobTriggerMode.Schedule, JobTriggerMode.Event],
         ConcurrencyScope = ConcurrencyScope.PerType,
+        CoalesceMatchingFields = [MagpieJobs.Parameters.RootFolderId, MagpieJobs.Parameters.ContentHierarchyItemId],
+        LockPartitionEventContextKeys = new Dictionary<string, string>
+        {
+            [MagpieJobs.Parameters.RootFolderId] = MagpieEvents.Keys.RootFolderId,
+            [MagpieJobs.Parameters.ContentHierarchyItemId] = MagpieEvents.Keys.ContentHierarchyItemId
+        },
         Parameters =
         [
             new(
@@ -210,9 +216,9 @@ internal sealed class MediaFileReconciliationJob(
             throw new IOException("The media file is outside its configured root folder.");
         }
 
-        using (var entries = fileSystem.EnumerateFileSystemEntries(rootPath).GetEnumerator())
+        if (!fileSystem.EnumerateFileSystemEntries(rootPath).Any())
         {
-            entries.MoveNext();
+            throw new IOException($"The media root {rootPath} is empty and may be disconnected.");
         }
 
         try

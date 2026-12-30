@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { type BulkTagItem, type BulkTagAssignmentResult } from '@/components/ui/BulkTagAssignment';
 import { type BulkValuePickerOption } from '@/components/ui/BulkValuePicker';
@@ -7,6 +7,7 @@ import { useToast } from '@/components/ui/Toast';
 import {
     useContentTags,
     contentQueryKeys,
+    fetchContentList,
     useBulkPatchContent,
     useBulkDeleteContent,
     useBulkDeletePreview,
@@ -23,6 +24,8 @@ type BulkFilter = Pick<ContentQueryParams, 'filter' | 'topLevelOnly'>;
 interface UseLibraryBulkActionsArgs {
     selection: BulkSelection;
     bulkFilter: BulkFilter;
+    selectedContentType: string | undefined;
+    routeContentType?: string;
 }
 
 type BulkTargetResolution =
@@ -50,7 +53,12 @@ function resolveBulkTarget(selection: BulkSelection, bulkFilter: BulkFilter): Bu
     return { kind: 'target', target: bulkFilter };
 }
 
-export function useLibraryBulkActions({ selection, bulkFilter }: UseLibraryBulkActionsArgs) {
+export function useLibraryBulkActions({
+    selection,
+    bulkFilter,
+    selectedContentType,
+    routeContentType,
+}: UseLibraryBulkActionsArgs) {
     const queryClient = useQueryClient();
     const { toast } = useToast();
 
@@ -74,10 +82,36 @@ export function useLibraryBulkActions({ selection, bulkFilter }: UseLibraryBulkA
     const { folders: rootFolders } = useRootFolders();
     const { tierLists: qualityTierLists } = useQualityTierLists();
 
+    const checkAllPages = selection.allPages && !routeContentType && !!selectedContentType;
+    const typeQuery = { ...bulkFilter, contentType: selectedContentType, pageSize: 1 };
+    const matchingType = useQuery({
+        queryKey: contentQueryKeys.list(typeQuery),
+        queryFn: ({ signal }) => fetchContentList(typeQuery, signal),
+        enabled: bulkRootFolderOpen && checkAllPages,
+        staleTime: 0,
+        select: (page) => page.totalItems,
+    });
+    const allMatch =
+        matchingType.isSuccess && !matchingType.isFetching && matchingType.data === selection.selectedCount;
+    const compatibleType = checkAllPages && !allMatch ? undefined : selectedContentType;
     const rootFolderOptions: BulkValuePickerOption[] = useMemo(
-        () => rootFolders.map((folder) => ({ id: folder.id, label: `${folder.name} (${folder.path})` })),
-        [rootFolders],
+        () =>
+            rootFolders
+                .filter((folder) => compatibleType && folder.contentType === compatibleType)
+                .map((folder) => ({ id: folder.id, label: `${folder.name} (${folder.path})` })),
+        [rootFolders, compatibleType],
     );
+    let rootFolderHint = 'No root folder is configured for this content type.';
+    if (rootFolders.length === 0) {
+        rootFolderHint = 'No root folders are configured.';
+    } else if (checkAllPages && matchingType.isFetching) {
+        rootFolderHint = 'Checking the selected items…';
+    } else if (checkAllPages && matchingType.isError) {
+        rootFolderHint = 'Could not check all selected items. Reopen the picker to try again.';
+    } else if (!compatibleType) {
+        rootFolderHint =
+            'No root folder applies to every selected item. Select items of one content type or choose Inherit.';
+    }
 
     const qualityTierListOptions: BulkValuePickerOption[] = useMemo(
         () =>
@@ -356,6 +390,7 @@ export function useLibraryBulkActions({ selection, bulkFilter }: UseLibraryBulkA
     return {
         bulkTags,
         rootFolderOptions,
+        rootFolderHint,
         qualityTierListOptions,
         handleOpenBulkTags,
         handleApplyTags,

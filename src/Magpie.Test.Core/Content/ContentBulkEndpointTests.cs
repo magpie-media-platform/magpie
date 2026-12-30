@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Magpie.Abstractions.Repositories;
 using Magpie.Api;
 using Magpie.Core;
+using Magpie.Models.Arguments;
 using Magpie.Models.Bulk;
 using Magpie.Models.Data;
 using Magpie.Models.Enums;

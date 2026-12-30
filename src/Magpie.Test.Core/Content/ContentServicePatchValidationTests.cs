@@ -27,6 +27,8 @@ public sealed class ContentServicePatchValidationTests
     private static readonly Guid MissingReferenceId = new("11111111-1111-1111-1111-111111111111");
 
     private Mock<IContentHierarchyItemRepository> _hierarchyItems = null!;
+    private Mock<IRootFolderRepository> _rootFolders = null!;
+    private Mock<IContentFileService> _contentFiles = null!;
     private ContentService _subject = null!;
 
     public static IEnumerable<TestCaseData> RejectedPatches()
@@ -71,11 +73,13 @@ public sealed class ContentServicePatchValidationTests
     public void SetUp()
     {
         _hierarchyItems = new Mock<IContentHierarchyItemRepository>();
+        _rootFolders = new Mock<IRootFolderRepository>();
+        _contentFiles = new Mock<IContentFileService>();
         _subject = new ContentService(
             _hierarchyItems.Object,
             Mock.Of<IContentRepository>(),
             Mock.Of<IAuditRecordRepository>(),
-            Mock.Of<IRootFolderRepository>(),
+            _rootFolders.Object,
             Mock.Of<IQualityTierListRepository>(),
             Mock.Of<IMetadataContainerRepository>(),
             [],
@@ -84,7 +88,7 @@ public sealed class ContentServicePatchValidationTests
             [],
             Mock.Of<ITransactionManager>(),
             Mock.Of<IContentTypeRegistry>(),
-            Mock.Of<IContentFileService>(),
+            _contentFiles.Object,
             TimeProvider.System,
             NullLogger<ContentService>.Instance);
     }
@@ -106,6 +110,46 @@ public sealed class ContentServicePatchValidationTests
             Assert.That(exception!.Message, Is.EqualTo(expectedMessage));
             _hierarchyItems.Verify(
                 repository => repository.PatchAsync(
+                    It.IsAny<ContentHierarchyItemPatch>(),
+                    It.IsAny<Guid?>(),
+                    It.IsAny<CancellationToken>()),
+                Times.Never);
+        }
+    }
+
+    [Test]
+    public void PatchAsync_ThrowsBeforeMovingFiles_WhenTheRootFolderHasAnotherContentType()
+    {
+        // Arrange
+        var rootFolderId = Guid.NewGuid();
+        var movieId = Guid.NewGuid();
+        _rootFolders.Setup(repository => repository.GetByIdAsync(rootFolderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RootFolder { Id = rootFolderId, Name = "Music", Path = "/music", ContentType = "music" });
+        _hierarchyItems.Setup(repository => repository.GetByIdAsync(movieId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ContentHierarchyItem
+            {
+                Id = movieId,
+                ContentType = "movie",
+                Level = "movie",
+                Slug = "film",
+                Name = "Film"
+            });
+        var patch = new ContentHierarchyItemPatch
+        {
+            Path = new() { Value = "Film" },
+            RootFolderId = new() { Value = rootFolderId }
+        };
+
+        // Act
+        var exception = Assert.ThrowsAsync<MagpieException>(() => _subject.PatchAsync(movieId, patch, null));
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exception!.Message, Is.EqualTo($"Root folder {rootFolderId} is not configured for movie."));
+            _contentFiles.Verify(
+                service => service.ChangePathAsync(
+                    It.IsAny<Guid>(),
                     It.IsAny<ContentHierarchyItemPatch>(),
                     It.IsAny<Guid?>(),
                     It.IsAny<CancellationToken>()),

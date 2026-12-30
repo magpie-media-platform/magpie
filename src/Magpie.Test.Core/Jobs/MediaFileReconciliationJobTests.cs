@@ -318,11 +318,15 @@ public sealed class MediaFileReconciliationJobTests
         }
     }
 
-    [TestCase(true, false, 1)]
-    [TestCase(false, false, 0)]
-    [TestCase(true, true, 0)]
-    public async Task ExecuteAsync_DeletesTheRecordOfAMissingFile_WhenTheRootIsListableAndNoPlacementHoldsThePath(
+    [TestCase(true, true, true, false, 1)]
+    [TestCase(false, true, true, false, 0)]
+    [TestCase(true, false, false, false, 0)]
+    [TestCase(true, true, false, false, 0)]
+    [TestCase(true, true, true, true, 0)]
+    public async Task ExecuteAsync_DeletesTheRecordOfAMissingFile_WhenTheRootStaysPopulatedAndThePathIsFree(
         bool rootListable,
+        bool populatedBefore,
+        bool populatedAfter,
         bool pathLocked,
         int expectedDeletes)
     {
@@ -425,9 +429,11 @@ public sealed class MediaFileReconciliationJobTests
         fileSystem
             .Setup(system => system.PathsEqual(file.FilePath, file.FilePath))
             .Returns(true);
+        string[] populated = ["/movies/Other Film"];
+        var listings = new Queue<string[]>([populatedBefore ? populated : [], populatedAfter ? populated : []]);
         fileSystem
             .Setup(system => system.EnumerateFileSystemEntries("/movies"))
-            .Returns(() => rootListable ? [] : throw new IOException("The share is offline."));
+            .Returns(() => rootListable ? listings.Dequeue() : throw new IOException("The share is offline."));
         fileSystem
             .Setup(system => system.ReadFileState(file.FilePath))
             .Throws(new FileNotFoundException("The file is gone.", file.FilePath));
@@ -448,6 +454,8 @@ public sealed class MediaFileReconciliationJobTests
                 It.IsAny<CancellationToken>()))
             .Returns((Func<CancellationToken, Task<bool>> operation, CancellationToken cancellationToken) =>
                 operation(cancellationToken));
+        var audit = new Mock<IAuditRecordRepository>();
+        var progress = new Mock<IProgressReporter>();
         var subject = new MediaFileReconciliationJob(
             mediaFiles.Object,
             Mock.Of<ILibraryImportCandidateRepository>(),
@@ -459,9 +467,9 @@ public sealed class MediaFileReconciliationJobTests
             Mock.Of<IReleaseEvaluationService>(),
             fileSystem.Object,
             transactions.Object,
-            Mock.Of<IAuditRecordRepository>(),
+            audit.Object,
             Mock.Of<IJobManager>(),
-            Mock.Of<IProgressReporter>(),
+            progress.Object,
             new FakeTimeProvider(new DateTimeOffset(2026, 9, 27, 3, 0, 0, TimeSpan.Zero)),
             NullLogger<MediaFileReconciliationJob>.Instance);
         var context = new JobContext(
@@ -480,6 +488,14 @@ public sealed class MediaFileReconciliationJobTests
         mediaFiles.Verify(
             repository => repository.DeleteAsync(file.Id, null, It.IsAny<CancellationToken>()),
             Times.Exactly(expectedDeletes));
+        audit.Verify(
+            repository => repository.CreateAsync(
+                It.Is<AuditRecord>(record => record.Operation == "MediaFileDeleted"),
+                It.IsAny<CancellationToken>()),
+            Times.Exactly(expectedDeletes));
+        progress.Verify(reporter => reporter.Report(
+            1,
+            $"Inspected 1 files; changed {expectedDeletes}; deferred {1 - expectedDeletes} inspections."));
     }
 
     [Test]
@@ -625,7 +641,7 @@ public sealed class MediaFileReconciliationJobTests
             .Returns(true);
         fileSystem
             .Setup(system => system.EnumerateFileSystemEntries("/tv"))
-            .Returns([]);
+            .Returns(["/tv/Show"]);
         fileSystem
             .Setup(system => system.ReadFileState(file.FilePath))
             .Returns(new FileState
@@ -1016,7 +1032,7 @@ public sealed class MediaFileReconciliationJobTests
             .Returns(true);
         fileSystem
             .Setup(system => system.EnumerateFileSystemEntries("/books"))
-            .Returns([]);
+            .Returns([file.FilePath]);
         fileSystem
             .Setup(system => system.ReadFileState(file.FilePath))
             .Returns(new FileState { Size = diskSize, LastWriteTimeUtc = diskWriteTime });

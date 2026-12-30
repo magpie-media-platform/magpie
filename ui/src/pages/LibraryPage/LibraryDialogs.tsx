@@ -28,6 +28,7 @@ interface LibraryDialogsProps {
     bulkRootFolderOpen: boolean;
     onCloseBulkRootFolder: () => void;
     rootFolderOptions: BulkValuePickerOption[];
+    rootFolderHint: string;
     onApplyRootFolder: (rootFolderId: string | null) => void;
     isApplyingRootFolder: boolean;
 
@@ -70,6 +71,7 @@ export function LibraryDialogs({
     bulkRootFolderOpen,
     onCloseBulkRootFolder,
     rootFolderOptions,
+    rootFolderHint,
     onApplyRootFolder,
     isApplyingRootFolder,
     bulkQualityTierListOpen,
@@ -120,7 +122,7 @@ export function LibraryDialogs({
                 selectLabel="Root folder"
                 inheritLabel="Inherit / content-type default"
                 options={rootFolderOptions}
-                emptyHint="No root folders are configured."
+                emptyHint={rootFolderHint}
                 selectedCount={selectedCount}
                 onApply={onApplyRootFolder}
                 isApplying={isApplyingRootFolder}

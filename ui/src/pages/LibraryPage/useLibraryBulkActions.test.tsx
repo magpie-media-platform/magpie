@@ -32,7 +32,12 @@ vi.mock('@/hooks/useEventStream', () => ({
 }));
 
 vi.mock('@/hooks/useRootFolders', () => ({
-    useRootFolders: () => ({ folders: [] }),
+    useRootFolders: () => ({
+        folders: [
+            { id: 'root-1', contentType: 'kind-x', name: 'Movies', path: '/movies' },
+            { id: 'root-2', contentType: 'kind-y', name: 'Music', path: '/music' },
+        ],
+    }),
 }));
 
 vi.mock('@/hooks/useQualityTierLists', () => ({
@@ -58,7 +63,12 @@ function renderBulkActions(bulkFilter = SCOPE_FILTER) {
     return renderHook(
         () => {
             const selection = useBulkSelection({ pageRowIds: ['content-1', 'content-2'], totalCount: 250 });
-            const actions = useLibraryBulkActions({ selection, bulkFilter });
+            const actions = useLibraryBulkActions({
+                selection,
+                bulkFilter,
+                selectedContentType: 'kind-x',
+                routeContentType: bulkFilter === SCOPE_FILTER ? 'kind-x' : undefined,
+            });
             return { selection, actions };
         },
         { wrapper: createWrapper(queryClient) },
@@ -233,6 +243,52 @@ describe('useLibraryBulkActions', () => {
             });
         });
 
+        it.each([249, 250])('checks the entire filter when %i of 250 matches have the visible type', async (count) => {
+            vi.mocked(api.apiGet).mockImplementation((path) =>
+                Promise.resolve(path.startsWith('/content?') ? { totalItems: count, items: [] } : []),
+            );
+            const { result } = renderBulkActions({ filter: 'ParentId null', topLevelOnly: true });
+            act(() => result.current.selection.selectAllAcrossPages());
+            expect(api.apiGet).not.toHaveBeenCalledWith(expect.stringContaining('/content?'), expect.anything());
+
+            act(() => result.current.actions.openBulkRootFolder());
+            await waitFor(() =>
+                expect(api.apiGet).toHaveBeenCalledWith(expect.stringContaining('/content?'), expect.anything()),
+            );
+            const url = new URL(
+                vi.mocked(api.apiGet).mock.calls.find(([path]) => path.startsWith('/content?'))![0],
+                'http://localhost',
+            );
+            expect(url.searchParams.get('filter')).toBe('ParentId null');
+            expect(url.searchParams.get('topLevelOnly')).toBe('true');
+            expect(url.searchParams.get('contentType')).toBe('kind-x');
+            expect(url.searchParams.get('pageSize')).toBe('1');
+            await waitFor(() => expect(result.current.actions.rootFolderHint).not.toContain('Checking'));
+            expect(result.current.actions.rootFolderOptions.map((option) => option.id)).toEqual(
+                count === 250 ? ['root-1'] : [],
+            );
+        });
+
+        it('keeps inheritance available if checking the other pages fails', async () => {
+            vi.mocked(api.apiGet).mockImplementation((path) =>
+                path.startsWith('/content?') ? Promise.reject(new Error('Offline')) : Promise.resolve([]),
+            );
+            const { result } = renderBulkActions({ filter: 'ParentId null', topLevelOnly: true });
+            act(() => result.current.selection.selectAllAcrossPages());
+            act(() => result.current.actions.openBulkRootFolder());
+
+            await waitFor(() => expect(result.current.actions.rootFolderHint).toContain('Could not check'));
+            expect(result.current.actions.rootFolderOptions).toEqual([]);
+            await act(async () => {
+                await result.current.actions.handleApplyRootFolder(null);
+            });
+            expect(api.apiPatch).toHaveBeenCalledWith('/content/bulk', {
+                filter: 'ParentId null',
+                topLevelOnly: true,
+                patch: { rootFolderId: { value: null } },
+            });
+        });
+
         it('sends the scope filter instead of ids when setting quality tiers on every matching item', async () => {
             const { result } = renderBulkActions();
 
@@ -373,7 +429,11 @@ describe('useLibraryBulkActions', () => {
             const { result } = renderHook(
                 () => {
                     const selection = useBulkSelection({ pageRowIds: ['content-1'], totalCount: 1 });
-                    const actions = useLibraryBulkActions({ selection, bulkFilter: SCOPE_FILTER });
+                    const actions = useLibraryBulkActions({
+                        selection,
+                        bulkFilter: SCOPE_FILTER,
+                        selectedContentType: 'kind-x',
+                    });
                     return { selection, actions };
                 },
                 { wrapper: createWrapper(queryClient) },
