@@ -919,6 +919,8 @@ internal sealed class ContentHierarchyItemRepository(
                 .GroupBy(identity => (identity.ContentType, identity.Level, identity.Source));
             foreach (var scope in scopes)
             {
+                var childLevel = contentTypeRegistry.GetDefinitionFor(scope.Key.ContentType)?.LevelDefinitions
+                    .Any(level => level.Slug == scope.Key.Level && level.ParentSlug is not null) == true;
                 foreach (var values in scope.Select(identity => identity.Value).Chunk(500))
                 {
                     var matchingContainers =
@@ -932,7 +934,8 @@ internal sealed class ContentHierarchyItemRepository(
                         join contribution in context.MetadataContributions.AsNoTracking()
                             on item.MetadataContainerId equals contribution.MetadataContainerId
                         from externalId in contribution.ExternalIds
-                        where item.ParentId == null && item.ContentType.ToLower() == scope.Key.ContentType &&
+                        where item.ParentId.HasValue == childLevel &&
+                            item.ContentType.ToLower() == scope.Key.ContentType &&
                             item.Level.ToLower() == scope.Key.Level && externalId.Source != null &&
                             externalId.Source.ToLower() == scope.Key.Source &&
                             matchingContainers.Contains(item.MetadataContainerId)

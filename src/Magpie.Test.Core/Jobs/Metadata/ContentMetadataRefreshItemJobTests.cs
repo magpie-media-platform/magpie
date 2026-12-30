@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 
 using Magpie.Abstractions;
 using Magpie.Abstractions.Repositories;
+using Magpie.Core.Content;
 using Magpie.Core.Jobs.Metadata;
 using Magpie.Models;
 using Magpie.Models.Arguments;
@@ -1264,6 +1265,141 @@ public sealed class ContentMetadataRefreshItemJobTests
                     It.IsAny<SortParameter?>(),
                     It.IsAny<CancellationToken>()),
                 Times.Exactly(2));
+        }
+    }
+
+    [Test]
+    public async Task ExecuteAsync_AddsNoChildren_WhenTheItemWasCreatedAsAParentOfASelection()
+    {
+        // Arrange
+        _contentRepository
+            .Setup(repository => repository.GetByIdAsync(_itemId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ContentHierarchyItem
+            {
+                Id = _itemId,
+                MetadataContainerId = _containerId,
+                MetadataContainer = new MetadataContainer { Id = _containerId },
+                ContentType = "movie",
+                Level = "movie",
+                Slug = "the-matrix",
+                Name = "The Matrix",
+                Settings = { [ContentService.SelectionAncestorSetting] = "true" }
+            });
+        _contentRepository
+            .Setup(repository => repository.TryCreateAsync(
+                It.IsAny<ContentHierarchyItem>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var provider = new Mock<IContentHierarchyMetadataProvider>();
+        provider.Setup(p => p.ProviderType).Returns(ProviderType);
+        provider.Setup(p => p.SupportedContentTypes).Returns(["movie"]);
+        provider
+            .Setup(p => p.TryGetMetadataAsync(It.IsAny<MetadataFetchRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ContentHierarchyMetadataResult
+            {
+                Contribution = new MetadataContribution { ProviderType = ProviderType, Title = "The Matrix" },
+                Children = [new ChildHierarchyDefinition { Level = "season", Name = "Season One", Slug = "season-1" }]
+            });
+        var subject = new ContentMetadataRefreshItemJob(
+            [provider.Object],
+            _contentRepository.Object,
+            _containerRepository.Object,
+            _subjectRepository.Object,
+            _eventBus.Object,
+            _contentTypeRegistry.Object,
+            _transactionManager.Object,
+            _jobManager.Object,
+            Mock.Of<ILibraryImportCandidateRepository>(),
+            _subjectKindRegistry.Object,
+            TimeProvider.System,
+            NullLogger<ContentMetadataRefreshItemJob>.Instance,
+            _progressReporter);
+
+        // Act
+        await subject.ExecuteAsync(_jobContext).ConfigureAwait(false);
+
+        // Assert
+        _contentRepository.Verify(
+            repository => repository.TryCreateAsync(
+                It.IsAny<ContentHierarchyItem>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [TestCase(JobExecutionMode.Immediate, MonitoringMode.Unmonitored)]
+    [TestCase(JobExecutionMode.Queue, MonitoringMode.Monitored)]
+    public async Task ExecuteAsync_AddsTheChildrenOfASelectionParent_WhenTheUserRefreshesOrMonitorsIt(
+        JobExecutionMode executionMode,
+        MonitoringMode monitoring)
+    {
+        // Arrange
+        _contentRepository
+            .Setup(repository => repository.GetByIdAsync(_itemId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ContentHierarchyItem
+            {
+                Id = _itemId,
+                MetadataContainerId = _containerId,
+                MetadataContainer = new MetadataContainer { Id = _containerId },
+                ContentType = "movie",
+                Level = "movie",
+                Slug = "the-matrix",
+                Name = "The Matrix",
+                EffectiveMonitoring = monitoring,
+                Settings = { [ContentService.SelectionAncestorSetting] = "true" }
+            });
+        _contentRepository
+            .Setup(repository => repository.TryCreateAsync(
+                It.IsAny<ContentHierarchyItem>(),
+                It.IsAny<Guid?>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var provider = new Mock<IContentHierarchyMetadataProvider>();
+        provider.Setup(p => p.ProviderType).Returns(ProviderType);
+        provider.Setup(p => p.SupportedContentTypes).Returns(["movie"]);
+        provider
+            .Setup(p => p.TryGetMetadataAsync(It.IsAny<MetadataFetchRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ContentHierarchyMetadataResult
+            {
+                Contribution = new MetadataContribution { ProviderType = ProviderType, Title = "The Matrix" },
+                Children = [new ChildHierarchyDefinition { Level = "season", Name = "Season One", Slug = "season-1" }]
+            });
+        var subject = new ContentMetadataRefreshItemJob(
+            [provider.Object],
+            _contentRepository.Object,
+            _containerRepository.Object,
+            _subjectRepository.Object,
+            _eventBus.Object,
+            _contentTypeRegistry.Object,
+            _transactionManager.Object,
+            _jobManager.Object,
+            Mock.Of<ILibraryImportCandidateRepository>(),
+            _subjectKindRegistry.Object,
+            TimeProvider.System,
+            NullLogger<ContentMetadataRefreshItemJob>.Instance,
+            _progressReporter);
+
+        // Act
+        await subject.ExecuteAsync(_jobContext with { ExecutionMode = executionMode }).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            _contentRepository.Verify(
+                repository => repository.TryCreateAsync(
+                    It.IsAny<ContentHierarchyItem>(),
+                    It.IsAny<Guid?>(),
+                    It.IsAny<CancellationToken>()),
+                Times.Once);
+            _contentRepository.Verify(
+                repository => repository.PatchAsync(
+                    It.Is<ContentHierarchyItemPatch>(patch =>
+                        patch.Id == _itemId &&
+                        patch.Settings!.Remove!.Single() == ContentService.SelectionAncestorSetting),
+                    It.IsAny<Guid?>(),
+                    It.IsAny<CancellationToken>()),
+                Times.Once);
         }
     }
 

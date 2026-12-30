@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 
 using Magpie.Abstractions;
 using Magpie.Abstractions.Repositories;
+using Magpie.Core.Content;
 using Magpie.Core.Events;
 using Magpie.Core.Observability;
 using Magpie.Models;
@@ -572,6 +573,9 @@ internal sealed class ContentMetadataRefreshItemJob(
 
         var replacements = new List<ContributionReplacement>();
         var childDefinitions = new List<ProviderChildDefinition>();
+        var expandChildren = operatorRequested ||
+            item.EffectiveMonitoring != MonitoringMode.Unmonitored ||
+            !item.Settings.ContainsKey(ContentService.SelectionAncestorSetting);
         var completedProviders = 0;
         foreach (var provider in providers)
         {
@@ -588,7 +592,7 @@ internal sealed class ContentMetadataRefreshItemJob(
                 continue;
             }
 
-            if (fetch.Result?.Children is { Count: > 0 } children)
+            if (expandChildren && fetch.Result?.Children is { Count: > 0 } children)
             {
                 childDefinitions.AddRange(children.Select(child => new ProviderChildDefinition(
                     provider.ProviderType,
@@ -858,7 +862,13 @@ internal sealed class ContentMetadataRefreshItemJob(
                         }
                     }
 
-                    await MarkRefreshedAsync(item, resolvedTitle, resolvedYear, userId, ct).ConfigureAwait(false);
+                    await MarkRefreshedAsync(
+                        item,
+                        resolvedTitle,
+                        resolvedYear,
+                        childDefinitions.Count > 0,
+                        userId,
+                        ct).ConfigureAwait(false);
                     var directChildren = await ListDirectChildrenAsync(item.Id, ct).ConfigureAwait(false);
                     var childIds = new HashSet<Guid>();
                     var recursedIds = new HashSet<Guid>();
@@ -1364,6 +1374,7 @@ internal sealed class ContentMetadataRefreshItemJob(
         ContentHierarchyItem item,
         string? resolvedTitle,
         int? resolvedYear,
+        bool hasDeclaredChildren,
         Guid? userId,
         CancellationToken cancellationToken)
     {
@@ -1395,6 +1406,8 @@ internal sealed class ContentMetadataRefreshItemJob(
             }
         }
 
+        var clearSelectionAncestor = hasDeclaredChildren &&
+            current.Settings.ContainsKey(ContentService.SelectionAncestorSetting);
         await contentHierarchyItemRepository
             .PatchAsync(
                 new ContentHierarchyItemPatch
@@ -1402,11 +1415,14 @@ internal sealed class ContentMetadataRefreshItemJob(
                     Id = current.Id,
                     Name = name is null ? null : new() { Value = name },
                     Path = path is null ? null : new() { Value = path },
-                    Settings = path is null
+                    Settings = path is null && !clearSelectionAncestor
                         ? null
                         : new()
                         {
-                            Add = new Dictionary<string, string> { [PathOriginSetting] = GeneratedPathOrigin }
+                            Add = path is null
+                                ? null
+                                : new Dictionary<string, string> { [PathOriginSetting] = GeneratedPathOrigin },
+                            Remove = clearSelectionAncestor ? [ContentService.SelectionAncestorSetting] : null
                         },
                     PendingMetadataRefresh = new() { Value = false },
                     DateLastRefreshed = new() { Value = now }

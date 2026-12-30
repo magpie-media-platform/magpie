@@ -294,6 +294,7 @@ internal sealed class WishlistRefreshItemJob(
             candidate.ExternalIdSource,
             candidate.ExternalId,
             candidate.ContentType,
+            candidate.Level,
             cancellationToken).ConfigureAwait(false))
         {
             return false;
@@ -336,11 +337,13 @@ internal sealed class WishlistRefreshItemJob(
         string externalIdSource,
         string externalIdValue,
         string contentType,
+        string? level,
         CancellationToken cancellationToken)
     {
         var matches = await contentService.QueryAsync(
             new ContentQuery
             {
+                Level = level,
                 Criteria = new()
                 {
                     ContentHierarchyItem = new()

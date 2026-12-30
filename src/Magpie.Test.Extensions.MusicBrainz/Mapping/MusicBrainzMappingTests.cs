@@ -17,6 +17,26 @@ namespace Magpie.Test.Extensions.MusicBrainz.Mapping;
 public class MusicBrainzMappingTests
 {
     [Test]
+    public void FindExternalId_ReturnsTheLowestOrdinal_WhenTheIdsAreOutOfOrder()
+    {
+        // Arrange
+        var contribution = new MetadataContribution
+        {
+            ExternalIds =
+            {
+                new ExternalId { Source = "musicbrainz", Value = "55555555-5555-4555-8555-555555555555", Ordinal = 1 },
+                new ExternalId { Source = "musicbrainz", Value = "44444444-4444-4444-8444-444444444444", Ordinal = 0 }
+            }
+        };
+
+        // Act
+        var externalId = new[] { contribution }.FindExternalId("musicbrainz");
+
+        // Assert
+        Assert.That(externalId, Is.EqualTo("44444444-4444-4444-8444-444444444444"));
+    }
+
+    [Test]
     public void ArtistContribution_Contribution_WhenArtistContainsMetadata()
     {
         // Arrange
@@ -233,9 +253,10 @@ public class MusicBrainzMappingTests
                     "11111111-1111-4111-8111-111111111111",
                     "22222222-2222-4222-8222-222222222222"
                 ]));
+            Assert.That(children.All(child => child.ExternalIds.Count == 1), Is.True);
             Assert.That(
                 children[0].InitialContribution!.ExternalIds.Select(identifier => identifier.Source),
-                Is.EqualTo(["musicbrainz", "isrc", "isrc"]));
+                Is.EqualTo(["musicbrainz", "musicbrainz", "isrc", "isrc"]));
             Assert.That(children[1].Ordinal, Is.EqualTo(2));
         }
     }

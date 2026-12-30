@@ -1323,6 +1323,7 @@ public sealed class WishlistRefreshItemJobTests
         _contentService
             .Setup(s => s.QueryAsync(
                 It.Is<ContentQuery>(query =>
+                    query.Level == "movie" &&
                     query.Criteria!.ContentHierarchyItem.And.Single().ContentType.And.Single().Value == "movie" &&
                     query.Criteria.ContentHierarchyItem.And.Single().Metadata.And.Single().ExternalIds.Some.Single()
                         .Single().Source.And.Single().Value == "provider-b" &&

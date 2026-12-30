@@ -45,6 +45,8 @@ internal sealed class ContentService(
     TimeProvider timeProvider,
     ILogger<ContentService> logger) : IContentService
 {
+    internal const string SelectionAncestorSetting = "content.metadata.selectionAncestor";
+
     public async Task<ContentItem> GetOrCreateContentItemAsync(
         Guid contentHierarchyItemId,
         DateTime now,
@@ -69,17 +71,7 @@ internal sealed class ContentService(
             throw new InvalidOperationException($"Content hierarchy item {contentHierarchyItemId} does not exist.");
         }
 
-        var contentItem = new ContentItem
-        {
-            Id = Guid.NewGuid(),
-            ContentHierarchyItemId = contentHierarchyItemId,
-            Fulfillment = FulfillmentStatus.Missing,
-            RequestedViaWishlistId = requestedViaWishlistId,
-            RequestedAt = requestedViaWishlistId is not null ? now : null,
-            RequestedByUserId = requestedViaWishlistId is not null ? userId : null,
-            CreatedAt = now,
-            CreatedByUserId = userId
-        };
+        var contentItem = CreateContentItem(contentHierarchyItemId, now, userId, requestedViaWishlistId);
 
         try
         {
@@ -609,6 +601,53 @@ internal sealed class ContentService(
         null => null
     };
 
+    private static ContentItem CreateContentItem(
+        Guid contentHierarchyItemId,
+        DateTime now,
+        Guid? userId,
+        Guid? requestedViaWishlistId)
+    {
+        return new ContentItem
+        {
+            Id = Guid.NewGuid(),
+            ContentHierarchyItemId = contentHierarchyItemId,
+            Fulfillment = FulfillmentStatus.Missing,
+            RequestedViaWishlistId = requestedViaWishlistId,
+            RequestedAt = requestedViaWishlistId is not null ? now : null,
+            RequestedByUserId = requestedViaWishlistId is not null ? userId : null,
+            CreatedAt = now,
+            CreatedByUserId = userId
+        };
+    }
+
+    private static ContentHierarchyItem CreateDeclaredChild(
+        Guid parentId,
+        string contentType,
+        ChildHierarchyDefinition definition,
+        MonitoringMode? monitoring,
+        DateTime now,
+        Guid? userId)
+    {
+        var metadataContainerId = Guid.NewGuid();
+        return new ContentHierarchyItem
+        {
+            Id = Guid.NewGuid(),
+            MetadataContainerId = metadataContainerId,
+            MetadataContainer = new MetadataContainer { Id = metadataContainerId, CreatedAt = now },
+            ParentId = parentId,
+            ContentType = contentType,
+            Level = definition.Level,
+            Slug = definition.Slug,
+            Name = definition.Name,
+            Ordinal = definition.Ordinal,
+            AlignmentKey = definition.AlignmentKey,
+            PendingMetadataRefresh = true,
+            Monitoring = monitoring,
+            CreatedAt = now,
+            CreatedByUserId = userId,
+        };
+    }
+
     private ContentHierarchyItemCriteria BuildCriteria(ContentQuery query)
     {
         var baseCriteria = TranslateFilter(query.Criteria) ?? new();
@@ -969,6 +1008,27 @@ internal sealed class ContentService(
     {
         ValidateHydrationRequest(providerType, externalIdKey, externalId, contentType);
 
+        var childLevel = contentTypeRegistry.GetDefinitionFor(contentType)?.LevelDefinitions
+            .FirstOrDefault(level => level.Slug == levelSlug && level.ParentSlug is not null);
+        if (childLevel is not null)
+        {
+            return await HydrateChildAsync(
+                providerType,
+                externalIdKey,
+                externalId,
+                contentType,
+                childLevel.Slug,
+                rootFolderId,
+                monitoring,
+                qualityTierListId,
+                requestedViaWishlistId,
+                tags ?? [],
+                userId,
+                correlationId,
+                createdHierarchyItemIds ?? new HashSet<Guid>(),
+                cancellationToken).ConfigureAwait(false);
+        }
+
         var rootLevelSlug = contentTypeRegistry.GetRootLevelSlug(contentType, levelSlug);
         var fetched = await GetInitialMetadataAsync(
             providerType,
@@ -995,20 +1055,8 @@ internal sealed class ContentService(
             });
         }
 
-        RootFolder? rootFolder = null;
-        if (rootFolderId is { } selectedRootFolderId)
-        {
-            rootFolder = await rootFolderRepository.GetByIdAsync(selectedRootFolderId, cancellationToken)
-                .ConfigureAwait(false)
-                ?? throw new InvalidOperationException($"Root folder {selectedRootFolderId} does not exist.");
-
-            if (rootFolder.ContentType != contentType)
-            {
-                throw new InvalidOperationException(
-                    $"Root folder {selectedRootFolderId} is not configured for {contentType}.");
-            }
-        }
-
+        var rootFolder = await GetHydrationRootFolderAsync(rootFolderId, contentType, cancellationToken)
+            .ConfigureAwait(false);
         var primaryExternalId = contribution.ExternalIds.OrderBy(id => id.Ordinal).First();
         var slug = BuildSlug(primaryExternalId.Source!, primaryExternalId.Value);
         createdHierarchyItemIds ??= new HashSet<Guid>();
@@ -1025,6 +1073,7 @@ internal sealed class ContentService(
                     rootLevelSlug,
                     primaryExternalId.Source!,
                     slug,
+                    ancestorName: null,
                     rootFolder?.Id,
                     monitoring,
                     qualityTierListId,
@@ -1039,25 +1088,14 @@ internal sealed class ContentService(
 
                 if (createdHierarchyItemIds.Contains(result))
                 {
-                    await auditRecordRepository.CreateAsync(
-                        new()
-                        {
-                            Category = AuditCategories.Content,
-                            Operation = "Create",
-                            EntityId = result.ToString(),
-                            EntityType = nameof(ContentHierarchyItem),
-                            Detail = $"Created content item from external ID {externalIdKey}={externalId}.",
-                            Timestamp = now,
-                            UserId = userId,
-                            CorrelationId = correlationId
-                        },
-                        ct).ConfigureAwait(false);
-
-                    logger.LogDebug(
-                        "The content service created {ItemId} from external id {Key}={Value}",
+                    await RecordHydrationAsync(
                         result,
                         externalIdKey,
-                        externalId);
+                        externalId,
+                        now,
+                        userId,
+                        correlationId,
+                        ct).ConfigureAwait(false);
                 }
                 else
                 {
@@ -1091,6 +1129,263 @@ internal sealed class ContentService(
             cancellationToken).ConfigureAwait(false);
 
         return createResult;
+    }
+
+    private async Task<Guid?> HydrateChildAsync(
+        string providerType,
+        string externalIdKey,
+        string externalId,
+        string contentType,
+        string levelSlug,
+        Guid? rootFolderId,
+        bool? monitoring,
+        Guid? qualityTierListId,
+        Guid? requestedViaWishlistId,
+        IReadOnlyCollection<string> tags,
+        Guid? userId,
+        Guid? correlationId,
+        ISet<Guid> createdHierarchyItemIds,
+        CancellationToken cancellationToken)
+    {
+        var path = await GetHierarchyPathAsync(
+            providerType,
+            externalIdKey,
+            externalId,
+            contentType,
+            levelSlug,
+            cancellationToken).ConfigureAwait(false);
+        if (path.Count == 0)
+        {
+            logger.LogInformation("Provider {ProviderType} returned no metadata", providerType);
+            return null;
+        }
+
+        var rootFolder = await GetHydrationRootFolderAsync(rootFolderId, contentType, cancellationToken)
+            .ConfigureAwait(false);
+        return await transactionManager.ExecuteWithTransactionAsync(
+            async ct =>
+            {
+                var existing = await FindHierarchyItemByExternalIdAsync(
+                    contentType,
+                    levelSlug,
+                    [(externalIdKey, externalId)],
+                    ct).ConfigureAwait(false);
+                if (existing is not null)
+                {
+                    return existing.Id;
+                }
+
+                var now = timeProvider.GetUtcNow().UtcDateTime;
+                var parentId = await EnsureAncestorsAsync(
+                    providerType,
+                    contentType,
+                    path,
+                    now,
+                    userId,
+                    createdHierarchyItemIds,
+                    ct).ConfigureAwait(false);
+                var definition = path[^1];
+                existing = await FindDeclaredChildAsync(parentId, contentType, definition, ct).ConfigureAwait(false);
+                if (existing is not null)
+                {
+                    return existing.Id;
+                }
+
+                var child = CreateDeclaredChild(
+                    parentId,
+                    contentType,
+                    definition,
+                    ToMonitoringMode(monitoring) ?? rootFolder?.DefaultMonitoring,
+                    now,
+                    userId);
+                child.RootFolderId = rootFolder?.Id;
+                child.QualityTierListId = qualityTierListId;
+                child.ContentItem = CreateContentItem(child.Id, now, userId, requestedViaWishlistId);
+                child = await EnsureDeclaredChildAsync(
+                    child,
+                    definition,
+                    providerType,
+                    userId,
+                    now,
+                    createdHierarchyItemIds,
+                    ct).ConfigureAwait(false);
+                await AddTagsAsync(child.Id, tags, userId, ct).ConfigureAwait(false);
+                await RecordHydrationAsync(
+                    child.Id,
+                    externalIdKey,
+                    externalId,
+                    now,
+                    userId,
+                    correlationId,
+                    ct).ConfigureAwait(false);
+                return child.Id;
+            },
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<Guid> EnsureAncestorsAsync(
+        string providerType,
+        string contentType,
+        IReadOnlyList<ChildHierarchyDefinition> path,
+        DateTime now,
+        Guid? userId,
+        ISet<Guid> createdHierarchyItemIds,
+        CancellationToken cancellationToken)
+    {
+        var root = path[0];
+        var rootContribution = root.InitialContribution!;
+        var rootExternalId = rootContribution.ExternalIds.OrderBy(id => id.Ordinal).First();
+        var parentId = await EnsureExternalRootAsync(
+            providerType,
+            rootExternalId.Source!,
+            rootExternalId.Value,
+            rootContribution,
+            contentType,
+            root.Level,
+            rootExternalId.Source!,
+            BuildSlug(rootExternalId.Source!, rootExternalId.Value),
+            ancestorName: root.Name,
+            rootFolderId: null,
+            monitoring: false,
+            qualityTierListId: null,
+            requestedViaWishlistId: null,
+            tags: [],
+            createContentItem: false,
+            now,
+            userId,
+            createdHierarchyItemIds,
+            cancellationToken).ConfigureAwait(false);
+
+        foreach (var definition in path.Skip(1).SkipLast(1))
+        {
+            var ancestor = await FindDeclaredChildAsync(parentId, contentType, definition, cancellationToken)
+                .ConfigureAwait(false);
+            if (ancestor is null)
+            {
+                ancestor = CreateDeclaredChild(
+                    parentId,
+                    contentType,
+                    definition,
+                    MonitoringMode.Unmonitored,
+                    now,
+                    userId);
+                ancestor.Settings[SelectionAncestorSetting] = "true";
+                ancestor = await EnsureDeclaredChildAsync(
+                    ancestor,
+                    definition,
+                    providerType,
+                    userId,
+                    now,
+                    createdHierarchyItemIds,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            parentId = ancestor.Id;
+        }
+
+        return parentId;
+    }
+
+    private async Task<IReadOnlyList<ChildHierarchyDefinition>> GetHierarchyPathAsync(
+        string providerType,
+        string externalIdKey,
+        string externalId,
+        string contentType,
+        string levelSlug,
+        CancellationToken cancellationToken)
+    {
+        var provider = metadataProviders.LastOrDefault(candidate =>
+            candidate.ProviderType == providerType &&
+            SupportsContentType(candidate.SupportedContentTypes, contentType));
+        if (provider is not IContentHierarchyMetadataPathProvider pathProvider)
+        {
+            throw new ArgumentException($"Provider {providerType} cannot add {levelSlug} items directly.");
+        }
+
+        var path = await pathProvider.GetHierarchyPathAsync(
+            contentType,
+            levelSlug,
+            externalIdKey,
+            externalId,
+            cancellationToken).ConfigureAwait(false);
+        if (path.Count == 0)
+        {
+            return path;
+        }
+
+        var levels = contentTypeRegistry.GetDefinitionFor(contentType)!.LevelDefinitions;
+        string? parentLevel = null;
+        foreach (var definition in path)
+        {
+            if (!levels.Any(level => level.Slug == definition.Level && level.ParentSlug == parentLevel) ||
+                definition.InitialContribution is not { ExternalIds.Count: > 0 })
+            {
+                throw new InvalidOperationException($"Provider {providerType} returned an invalid hierarchy.");
+            }
+
+            parentLevel = definition.Level;
+        }
+
+        if (parentLevel != levelSlug || !path[^1].InitialContribution!.ExternalIds.Any(id =>
+            string.Equals(id.Source, externalIdKey, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(id.Value, externalId, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException($"Provider {providerType} returned a different item.");
+        }
+
+        return path;
+    }
+
+    private async Task<RootFolder?> GetHydrationRootFolderAsync(
+        Guid? rootFolderId,
+        string contentType,
+        CancellationToken cancellationToken)
+    {
+        if (rootFolderId is not { } selectedRootFolderId)
+        {
+            return null;
+        }
+
+        var rootFolder = await rootFolderRepository.GetByIdAsync(selectedRootFolderId, cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw new InvalidOperationException($"Root folder {selectedRootFolderId} does not exist.");
+        if (rootFolder.ContentType != contentType)
+        {
+            throw new InvalidOperationException(
+                $"Root folder {selectedRootFolderId} is not configured for {contentType}.");
+        }
+
+        return rootFolder;
+    }
+
+    private async Task RecordHydrationAsync(
+        Guid itemId,
+        string externalIdKey,
+        string externalId,
+        DateTime now,
+        Guid? userId,
+        Guid? correlationId,
+        CancellationToken cancellationToken)
+    {
+        await auditRecordRepository.CreateAsync(
+            new()
+            {
+                Category = AuditCategories.Content,
+                Operation = "Create",
+                EntityId = itemId.ToString(),
+                EntityType = nameof(ContentHierarchyItem),
+                Detail = $"Created content item from external ID {externalIdKey}={externalId}.",
+                Timestamp = now,
+                UserId = userId,
+                CorrelationId = correlationId
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        logger.LogDebug(
+            "The content service created {ItemId} from external id {Key}={Value}",
+            itemId,
+            externalIdKey,
+            externalId);
     }
 
     private async Task<ContentHierarchyMetadataResult?> GetInitialMetadataAsync(
@@ -1210,6 +1505,7 @@ internal sealed class ContentService(
         string rootLevelSlug,
         string slugSource,
         string slug,
+        string? ancestorName,
         Guid? rootFolderId,
         bool? monitoring,
         Guid? qualityTierListId,
@@ -1278,7 +1574,7 @@ internal sealed class ContentService(
             ContentType = contentType,
             Level = rootLevelSlug,
             Slug = slug,
-            Name = slug,
+            Name = ancestorName ?? slug,
             PendingMetadataRefresh = true,
             RootFolderId = rootFolderId,
             Monitoring = ToMonitoringMode(monitoring),
@@ -1286,6 +1582,16 @@ internal sealed class ContentService(
             CreatedAt = now,
             CreatedByUserId = userId,
         };
+        if (ancestorName is not null)
+        {
+            item.Settings[SelectionAncestorSetting] = "true";
+        }
+
+        if (requestedViaWishlistId is not null)
+        {
+            item.ContentItem = CreateContentItem(item.Id, now, userId, requestedViaWishlistId);
+        }
+
         InitializeContentPath(item);
 
         var created = await contentHierarchyItemRepository
@@ -1319,6 +1625,17 @@ internal sealed class ContentService(
                 .ConfigureAwait(false);
         }
 
+        await AddTagsAsync(item.Id, tags, userId, cancellationToken).ConfigureAwait(false);
+        createdHierarchyItemIds.Add(item.Id);
+        return item.Id;
+    }
+
+    private async Task AddTagsAsync(
+        Guid itemId,
+        IReadOnlyCollection<string> tags,
+        Guid? userId,
+        CancellationToken cancellationToken)
+    {
         var normalizedTags = tags.Where(tag => !string.IsNullOrWhiteSpace(tag)).Distinct().ToList();
         if (normalizedTags.Count > 0)
         {
@@ -1326,7 +1643,7 @@ internal sealed class ContentService(
                 .BulkPatchAsync(
                     new BulkPatch<ContentHierarchyItemCriteria, ContentHierarchyItemPatch>
                     {
-                        Ids = [item.Id],
+                        Ids = [itemId],
                         Patch = new ContentHierarchyItemPatch
                         {
                             Tags = new SetPatch<string, string> { Add = normalizedTags },
@@ -1336,9 +1653,6 @@ internal sealed class ContentService(
                     cancellationToken)
                 .ConfigureAwait(false);
         }
-
-        createdHierarchyItemIds.Add(item.Id);
-        return item.Id;
     }
 
     private void InitializeContentPath(ContentHierarchyItem item)
@@ -1400,53 +1714,20 @@ internal sealed class ContentService(
                 continue;
             }
 
-            var metadataContainerId = Guid.NewGuid();
-            var child = new ContentHierarchyItem
-            {
-                Id = Guid.NewGuid(),
-                MetadataContainerId = metadataContainerId,
-                MetadataContainer = new MetadataContainer { Id = metadataContainerId, CreatedAt = now },
-                ParentId = parent.Id,
-                ContentType = parent.ContentType,
-                Level = definition.Level,
-                Slug = definition.Slug,
-                Name = definition.Name,
-                Ordinal = definition.Ordinal,
-                AlignmentKey = definition.AlignmentKey,
-                PendingMetadataRefresh = true,
-                Monitoring = ToMonitoringMode(monitoring),
-                CreatedAt = now,
-                CreatedByUserId = userId,
-            };
-            InitializeContentPath(child);
-
-            if (!await contentHierarchyItemRepository.TryCreateAsync(child, userId, cancellationToken)
-                .ConfigureAwait(false))
-            {
-                var page = await contentHierarchyItemRepository.QueryAsync(
-                    new ContentHierarchyItemCriteria
-                    {
-                        ContentType = SlugCriterion(parent.ContentType),
-                        ParentId = new CriteriaSet<PropertyCriterion<Guid>>
-                        {
-                            And = [EqualsCriterion(parent.Id)]
-                        },
-                        Level = SlugCriterion(definition.Level),
-                        Slug = SlugCriterion(definition.Slug)
-                    },
-                    new() { PageNumber = 1, PageSize = 1 },
-                    sort: null,
-                    cancellationToken).ConfigureAwait(false);
-                child = page.Items.FirstOrDefault()
-                    ?? throw new InvalidOperationException(
-                        $"Failed to create hierarchy child {definition.Level}/{definition.Slug} under {parent.Id}.");
-            }
-            else
-            {
-                createdHierarchyItemIds.Add(child.Id);
-                await AddInitialChildContributionAsync(child, definition, providerType, userId, now, cancellationToken)
-                    .ConfigureAwait(false);
-            }
+            var child = await EnsureDeclaredChildAsync(
+                CreateDeclaredChild(
+                    parent.Id,
+                    parent.ContentType,
+                    definition,
+                    ToMonitoringMode(monitoring),
+                    now,
+                    userId),
+                definition,
+                providerType,
+                userId,
+                now,
+                createdHierarchyItemIds,
+                cancellationToken).ConfigureAwait(false);
 
             if (definition.Children.Count > 0)
             {
@@ -1461,6 +1742,55 @@ internal sealed class ContentService(
                     cancellationToken).ConfigureAwait(false);
             }
         }
+    }
+
+    private async Task<ContentHierarchyItem> EnsureDeclaredChildAsync(
+        ContentHierarchyItem child,
+        ChildHierarchyDefinition definition,
+        string providerType,
+        Guid? userId,
+        DateTime now,
+        ISet<Guid> createdHierarchyItemIds,
+        CancellationToken cancellationToken)
+    {
+        InitializeContentPath(child);
+
+        if (!await contentHierarchyItemRepository.TryCreateAsync(child, userId, cancellationToken)
+            .ConfigureAwait(false))
+        {
+            return await FindDeclaredChildAsync(
+                child.ParentId!.Value,
+                child.ContentType,
+                definition,
+                cancellationToken).ConfigureAwait(false)
+                ?? throw new InvalidOperationException(
+                    $"Failed to create hierarchy child {definition.Level}/{definition.Slug} under {child.ParentId}.");
+        }
+
+        createdHierarchyItemIds.Add(child.Id);
+        await AddInitialChildContributionAsync(child, definition, providerType, userId, now, cancellationToken)
+            .ConfigureAwait(false);
+        return child;
+    }
+
+    private async Task<ContentHierarchyItem?> FindDeclaredChildAsync(
+        Guid parentId,
+        string contentType,
+        ChildHierarchyDefinition definition,
+        CancellationToken cancellationToken)
+    {
+        var page = await contentHierarchyItemRepository.QueryAsync(
+            new ContentHierarchyItemCriteria
+            {
+                ContentType = SlugCriterion(contentType),
+                ParentId = new CriteriaSet<PropertyCriterion<Guid>> { And = [EqualsCriterion(parentId)] },
+                Level = SlugCriterion(definition.Level),
+                Slug = SlugCriterion(definition.Slug)
+            },
+            new() { PageNumber = 1, PageSize = 1 },
+            sort: null,
+            cancellationToken).ConfigureAwait(false);
+        return page.Items.FirstOrDefault();
     }
 
     private async Task AddInitialChildContributionAsync(

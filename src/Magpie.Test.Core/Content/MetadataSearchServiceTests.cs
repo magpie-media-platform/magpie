@@ -3319,6 +3319,53 @@ public sealed class MetadataSearchServiceTests
         }
     }
 
+    [TestCase("album")]
+    [TestCase("track")]
+    public async Task PreviewByExternalIdAsync_PreviewsTheSelectedLevel_WhenItIsBelowTheRoot(string level)
+    {
+        // Arrange
+        var definition = new ContentTypeDefinition
+        {
+            Slug = "music",
+            DisplayName = "Music",
+            LevelDefinitions =
+            [
+                new() { Slug = "artist", DisplayName = "Artist", CustomMetadataFields = [] },
+                new() { Slug = "album", ParentSlug = "artist", DisplayName = "Album", CustomMetadataFields = [] },
+                new() { Slug = "track", ParentSlug = "album", DisplayName = "Track", CustomMetadataFields = [] }
+            ]
+        };
+        var registry = new ContentTypeRegistry(
+            [Mock.Of<IContentTypeDefinitionProvider>(value => value.Definition == definition)],
+            _loggerFactory.CreateLogger<ContentTypeRegistry>());
+        _provider.SetupGet(provider => provider.SupportedContentTypes).Returns(["music"]);
+        var subject = new MetadataSearchService(
+            [_provider.Object],
+            [],
+            registry,
+            Mock.Of<IContentHierarchyItemRepository>(),
+            TimeProvider.System,
+            _loggerFactory.CreateLogger<MetadataSearchService>(),
+            _cacheFactory);
+
+        // Act
+        var preview = await subject.PreviewByExternalIdAsync(
+            "provider-a", "musicbrainz", "chosen-id", "music", level).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(preview?.LevelSlug, Is.EqualTo(level));
+            _provider.Verify(
+                provider => provider.TryGetMetadataAsync(
+                    It.Is<MetadataFetchRequest>(request =>
+                        request.Item.Level == level &&
+                        request.ExistingMetadata.Single().ExternalIds.Single().Value == "chosen-id"),
+                    It.IsAny<CancellationToken>()),
+                Times.Once);
+        }
+    }
+
     [Test]
     public async Task PreviewByExternalIdAsync_ReturnsPopulatedPreview_WhenTrailersAndCastAreReturned()
     {

@@ -40,6 +40,12 @@ public sealed class ContentServiceCrossProviderHydrationTests
     private ContentRepository _content = null!;
     private ContentHierarchyItemRepository _hierarchy = null!;
     private Mock<IContentTypeRegistry> _registry = null!;
+    private ChildHierarchyDefinition _artist = null!;
+    private ChildHierarchyDefinition _album = null!;
+    private ChildHierarchyDefinition _track = null!;
+    private RootFolder _musicRootFolder = null!;
+    private Mock<IContentHierarchyMetadataPathProvider> _musicProvider = null!;
+    private ContentService _musicSubject = null!;
 
     [OneTimeSetUp]
     public void CreateTemplate()
@@ -66,7 +72,15 @@ public sealed class ContentServiceCrossProviderHydrationTests
         _template.BackupDatabase(connection);
         _context = new MagpieDbContext(new DbContextOptionsBuilder<MagpieDbContext>()
             .UseSqlite(connection, contextOwnsConnection: true).Options);
+        _musicRootFolder = new RootFolder
+        {
+            Id = Guid.NewGuid(),
+            Name = "Music",
+            Path = "music",
+            ContentType = "music"
+        };
         _context.RootFolders.AddRange(
+            _musicRootFolder,
             new RootFolder { Id = Guid.NewGuid(), Name = "TV", Path = "tv", ContentType = "tv" },
             new RootFolder { Id = Guid.NewGuid(), Name = "Books", Path = "books", ContentType = "book" });
         await _context.SaveChangesAsync().ConfigureAwait(false);
@@ -113,12 +127,227 @@ public sealed class ContentServiceCrossProviderHydrationTests
             NullLogger<ContentHierarchyItemRepository>.Instance,
             _time,
             _content);
+
+        _registry.Setup(registry => registry.GetDefinitionFor("music")).Returns(new ContentTypeDefinition
+        {
+            Slug = "music",
+            DisplayName = "Music",
+            LevelDefinitions =
+            [
+                new() { Slug = "artist", DisplayName = "Artist", CustomMetadataFields = [] },
+                new() { Slug = "album", ParentSlug = "artist", DisplayName = "Album", CustomMetadataFields = [] },
+                new() { Slug = "track", ParentSlug = "album", DisplayName = "Track", CustomMetadataFields = [] }
+            ]
+        });
+        _artist = new ChildHierarchyDefinition
+        {
+            Level = "artist",
+            Slug = "artist-id",
+            Name = "artist",
+            InitialContribution = new MetadataContribution
+            {
+                ProviderType = "musicbrainz",
+                Title = "artist",
+                ExternalIds = { new ExternalId { Source = "musicbrainz", Value = "artist-id" } }
+            }
+        };
+        _album = new ChildHierarchyDefinition
+        {
+            Level = "album",
+            Slug = "album-id",
+            Name = "album",
+            InitialContribution = new MetadataContribution
+            {
+                ProviderType = "musicbrainz",
+                Title = "album",
+                ExternalIds = { new ExternalId { Source = "musicbrainz", Value = "album-id" } }
+            }
+        };
+        _track = new ChildHierarchyDefinition
+        {
+            Level = "track",
+            Slug = "track-id",
+            Name = "track",
+            InitialContribution = new MetadataContribution
+            {
+                ProviderType = "musicbrainz",
+                Title = "track",
+                ExternalIds =
+                {
+                    new ExternalId { Source = "musicbrainz", Value = "track-id" },
+                    new ExternalId { Source = "musicbrainz", Value = "recording-id", Ordinal = 1 }
+                }
+            }
+        };
+        _musicProvider = new Mock<IContentHierarchyMetadataPathProvider>();
+        _musicProvider.SetupGet(provider => provider.ProviderType).Returns("musicbrainz");
+        _musicProvider.SetupGet(provider => provider.SupportedContentTypes).Returns(["music"]);
+        _musicProvider
+            .Setup(provider => provider.GetHierarchyPathAsync(
+                "music", "album", "musicbrainz", "album-id", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([_artist, _album]);
+        _musicProvider
+            .Setup(provider => provider.GetHierarchyPathAsync(
+                "music", "track", "musicbrainz", "recording-id", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([_artist, _album, _track]);
+        var musicRootFolders = new Mock<IRootFolderRepository>();
+        musicRootFolders
+            .Setup(repository => repository.GetByIdAsync(_musicRootFolder.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(_musicRootFolder);
+        _musicSubject = new ContentService(
+            _hierarchy,
+            _content,
+            _audit,
+            musicRootFolders.Object,
+            Mock.Of<IQualityTierListRepository>(),
+            _metadata,
+            [_musicProvider.Object],
+            Mock.Of<IDownloadRepository>(),
+            Mock.Of<IDownloadClientRepository>(),
+            [],
+            _transactions,
+            _registry.Object,
+            Mock.Of<IContentFileService>(),
+            _time,
+            NullLogger<ContentService>.Instance);
     }
 
     [TearDown]
     public void TearDown()
     {
         _context.Dispose();
+    }
+
+    [Test]
+    public async Task HydrateFromExternalIdAsync_AddsTheTrackBelowUnmonitoredParents_WhenTheLibraryHasNoParents()
+    {
+        // Arrange
+        var wishlistId = Guid.NewGuid();
+
+        // Act
+        var track = await _musicSubject.HydrateFromExternalIdAsync(
+            "musicbrainz", "musicbrainz", "recording-id", "music", "track", _musicRootFolder.Id, true,
+            null, wishlistId, ["selected"], null).ConfigureAwait(false);
+
+        // Assert
+        var lineage = await _hierarchy.GetLineageAsync(track!.Id).ConfigureAwait(false);
+        var parents = lineage.Skip(1).ToList();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(lineage.Select(item => item.Level), Is.EqualTo(["track", "album", "artist"]));
+            Assert.That(track.EffectiveRootFolderId, Is.EqualTo(_musicRootFolder.Id));
+            Assert.That(track.Monitoring, Is.EqualTo(MonitoringMode.Monitored));
+            Assert.That(track.ContentItem!.RequestedViaWishlistId, Is.EqualTo(wishlistId));
+            Assert.That(track.Settings, Does.Not.ContainKey(ContentService.SelectionAncestorSetting));
+            Assert.That(
+                parents.Select(item => item.Monitoring),
+                Is.All.EqualTo(MonitoringMode.Unmonitored));
+            Assert.That(
+                parents.Select(item => item.Settings.ContainsKey(ContentService.SelectionAncestorSetting)),
+                Is.All.True);
+        }
+    }
+
+    [Test]
+    public async Task HydrateFromExternalIdAsync_ReusesTheAlbum_WhenTheLibraryContainsIt()
+    {
+        // Arrange
+        var album = await _musicSubject.HydrateFromExternalIdAsync(
+            "musicbrainz", "musicbrainz", "album-id", "music", "album", null, true,
+            null, null, null, null).ConfigureAwait(false);
+        _context.ChangeTracker.Clear();
+
+        // Act
+        var track = await _musicSubject.HydrateFromExternalIdAsync(
+            "musicbrainz", "musicbrainz", "recording-id", "music", "track", null, false,
+            null, null, null, null).ConfigureAwait(false);
+
+        // Assert
+        var reused = await _hierarchy.GetByIdAsync(album!.Id).ConfigureAwait(false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(track!.ParentId, Is.EqualTo(album.Id));
+            Assert.That(track.Monitoring, Is.EqualTo(MonitoringMode.Unmonitored));
+            Assert.That(reused!.Monitoring, Is.EqualTo(MonitoringMode.Monitored));
+            Assert.That(
+                await _context.ContentHierarchyItems.CountAsync().ConfigureAwait(false),
+                Is.EqualTo(3));
+        }
+    }
+
+    [Test]
+    public async Task HydrateFromExternalIdAsync_ReturnsTheSameTrack_WhenTheTrackIsAddedAgain()
+    {
+        // Arrange
+        var first = await _musicSubject.HydrateFromExternalIdAsync(
+            "musicbrainz", "musicbrainz", "recording-id", "music", "track", null, true,
+            null, null, null, null).ConfigureAwait(false);
+        _context.ChangeTracker.Clear();
+
+        // Act
+        var second = await _musicSubject.HydrateFromExternalIdAsync(
+            "musicbrainz", "musicbrainz", "recording-id", "music", "track", null, false,
+            null, null, null, null).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second!.Id, Is.EqualTo(first!.Id));
+            Assert.That(second.Monitoring, Is.EqualTo(MonitoringMode.Monitored));
+        }
+    }
+
+    [Test]
+    public async Task HydrateFromExternalIdAsync_CreatesNothing_WhenTheProviderOmitsTheAlbum()
+    {
+        // Arrange
+        _musicProvider
+            .Setup(provider => provider.GetHierarchyPathAsync(
+                "music", "track", "musicbrainz", "recording-id", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([_artist, _track]);
+
+        // Act
+        Assert.ThrowsAsync<InvalidOperationException>(() => _musicSubject.HydrateFromExternalIdAsync(
+            "musicbrainz", "musicbrainz", "recording-id", "music", "track", null, true, null, null, null, null));
+
+        // Assert
+        Assert.That(await _context.ContentHierarchyItems.AnyAsync().ConfigureAwait(false), Is.False);
+    }
+
+    [Test]
+    public async Task HydrateFromExternalIdAsync_CreatesNothing_WhenTheProviderReturnsAnotherTrack()
+    {
+        // Arrange
+        _musicProvider
+            .Setup(provider => provider.GetHierarchyPathAsync(
+                "music", "track", "musicbrainz", "other-id", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([_artist, _album, _track]);
+
+        // Act
+        Assert.ThrowsAsync<InvalidOperationException>(() => _musicSubject.HydrateFromExternalIdAsync(
+            "musicbrainz", "musicbrainz", "other-id", "music", "track", null, true, null, null, null, null));
+
+        // Assert
+        Assert.That(await _context.ContentHierarchyItems.AnyAsync().ConfigureAwait(false), Is.False);
+    }
+
+    [Test]
+    public async Task FindByExternalIdentitiesAsync_FindsTheTrackOnlyAtItsLevel_WhenTheLevelsShareASource()
+    {
+        // Arrange
+        var track = await _musicSubject.HydrateFromExternalIdAsync(
+            "musicbrainz", "musicbrainz", "recording-id", "music", "track", null, true,
+            null, null, null, null).ConfigureAwait(false);
+
+        // Act
+        var matches = await _hierarchy.FindByExternalIdentitiesAsync(
+            [
+                ("music", "track", "musicbrainz", "recording-id"),
+                ("music", "artist", "musicbrainz", "recording-id")
+            ]).ConfigureAwait(false);
+
+        // Assert
+        Assert.That(matches.Values, Is.EqualTo([track!.Id]));
     }
 
     [Test]

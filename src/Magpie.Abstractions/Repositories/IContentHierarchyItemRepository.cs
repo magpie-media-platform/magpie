@@ -44,7 +44,7 @@ public interface IContentHierarchyItemRepository :
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Finds the root items by their external identities.
+    /// Finds the items by their external identities.
     /// </summary>
     /// <param name="identities">The content types, hierarchy levels, sources and external ids to match without case sensitivity</param>
     /// <param name="cancellationToken">The token that cancels the operation</param>

@@ -646,7 +646,9 @@ internal sealed class MetadataSearchService(
                 "Provider type, external ID source, external ID, and content type are all required.");
         }
 
-        var resolvedLevel = contentTypeRegistry.GetRootLevelSlug(contentType, levelSlug);
+        var resolvedLevel = contentTypeRegistry.GetDefinitionFor(contentType)?.LevelDefinitions
+            .SingleOrDefault(level => level.Slug == levelSlug)?.Slug
+            ?? contentTypeRegistry.GetRootLevelSlug(contentType, levelSlug);
 
         var contentTypeProviders = metadataProviders
             .Where(p => p.SupportedContentTypes.Any(supported => supported == "*" || supported == contentType))
