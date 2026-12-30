@@ -819,6 +819,9 @@ internal sealed class ExtensionService(
             return false;
         }
 
+        var removeDirectory = TryResolveExtensionRootDirectory(existing, out var directory) &&
+            Directory.Exists(directory) &&
+            !await HasOtherRegistrationAsync(directory, existing.Id, cancellationToken).ConfigureAwait(false);
         await lifecycleManager.InvokeUninstallAsync(existing, cancellationToken).ConfigureAwait(false);
         var deleted = await extensionRepository.DeleteAsync(extensionId, actingUserId, cancellationToken)
             .ConfigureAwait(false);
@@ -827,7 +830,11 @@ internal sealed class ExtensionService(
             return false;
         }
 
-        RemoveExtensionDirectory(existing);
+        if (removeDirectory)
+        {
+            TryDeleteDirectory(directory);
+        }
+
         await PublishActivationChangedAsync(cancellationToken).ConfigureAwait(false);
         await eventBus.PublishAsync(
             ExtensionEventBuilder.BuildExtensionUninstalledEvent(extensionId, existing.AssemblyName, existing.FilePath),
@@ -933,6 +940,13 @@ internal sealed class ExtensionService(
         {
             Directory.CreateDirectory(hostEnvironment.ExtensionsRoot);
 
+            var shared = await HasOtherRegistrationAsync(targetDir, existing.Id, cancellationToken)
+                .ConfigureAwait(false);
+            if (shared)
+            {
+                targetDir = ResolveInstallDirectory($"extension-{Guid.NewGuid():N}");
+            }
+
             var tempDir = Path.Combine(hostEnvironment.ExtensionsRoot, $".update-{existing.Id:N}-{Guid.NewGuid():N}");
             var backupDir = Path.Combine(hostEnvironment.ExtensionsRoot, $".backup-{existing.Id:N}-{Guid.NewGuid():N}");
 
@@ -966,7 +980,7 @@ internal sealed class ExtensionService(
 
             try
             {
-                if (Directory.Exists(targetDir))
+                if (!shared && Directory.Exists(targetDir))
                 {
                     Directory.Move(targetDir, backupDir);
                     movedExisting = true;
@@ -1118,16 +1132,7 @@ internal sealed class ExtensionService(
         CancellationToken cancellationToken)
     {
         fileSystem.CreateDirectory(hostEnvironment.ExtensionsRoot);
-        var targetDir = fileSystem.GetFullPath(Path.Combine(hostEnvironment.ExtensionsRoot, directoryName));
-        if (!fileSystem.IsPathWithin(hostEnvironment.ExtensionsRoot, targetDir) ||
-            fileSystem.PathsEqual(hostEnvironment.ExtensionsRoot, targetDir) ||
-            !fileSystem.PathsEqual(Path.GetDirectoryName(targetDir)!, hostEnvironment.ExtensionsRoot))
-        {
-            throw new ArgumentException(
-                "The extension directory is outside the extensions root.",
-                nameof(directoryName));
-        }
-
+        var targetDir = ResolveInstallDirectory(directoryName);
         var tempDir = Path.Combine(hostEnvironment.ExtensionsRoot, $".install-{Guid.NewGuid():N}");
         var backupDir = Path.Combine(hostEnvironment.ExtensionsRoot, $".backup-{Guid.NewGuid():N}");
         var movedExisting = false;
@@ -1145,15 +1150,33 @@ internal sealed class ExtensionService(
                 fileSystem,
                 timeProvider,
                 logger);
-            var entity = BuildStagedExtensionForTarget(staged, tempDir, targetDir, fileSystem);
 
             var existing = (await extensionRepository.QueryAsync(
-                new ExtensionQuery { PackageId = entity.PackageId },
+                new ExtensionQuery { PackageId = staged.PackageId },
                 new() { PageNumber = 1, PageSize = 1 },
                 null,
                 cancellationToken).ConfigureAwait(false)).Items.SingleOrDefault();
 
-            if (Directory.Exists(targetDir))
+            var ownsTargetDir = false;
+            if (existing is not null && TryResolveExtensionRootDirectory(existing, out var previousDir))
+            {
+                targetDir = previousDir;
+                ownsTargetDir = true;
+            }
+            else if (!managed)
+            {
+                targetDir = ResolveInstallDirectory(SanitizePathSegment(staged.PackageId));
+            }
+
+            if ((!ownsTargetDir && Directory.Exists(targetDir)) ||
+                await HasOtherRegistrationAsync(targetDir, existing?.Id, cancellationToken).ConfigureAwait(false))
+            {
+                targetDir = ResolveInstallDirectory($"extension-{staged.Id:N}");
+                ownsTargetDir = false;
+            }
+
+            var entity = BuildStagedExtensionForTarget(staged, tempDir, targetDir, fileSystem);
+            if (ownsTargetDir && Directory.Exists(targetDir))
             {
                 Directory.Move(targetDir, backupDir);
                 movedExisting = true;
@@ -1178,8 +1201,6 @@ internal sealed class ExtensionService(
                     throw new InvalidOperationException(
                         $"Extension {existing.Name} no longer exists and could not be updated.");
                 }
-
-                RemovePreviousExtensionDirectory(existing, targetDir);
             }
 
             if (movedExisting && Directory.Exists(backupDir))
@@ -1202,31 +1223,31 @@ internal sealed class ExtensionService(
         }
     }
 
-    private void RemovePreviousExtensionDirectory(Extension existing, string targetDir)
+    private string ResolveInstallDirectory(string directoryName)
     {
-        if (!TryResolveExtensionRootDirectory(existing, out var previousDir) || !Directory.Exists(previousDir))
+        var targetDir = fileSystem.GetFullPath(Path.Combine(hostEnvironment.ExtensionsRoot, directoryName));
+        if (!fileSystem.IsPathWithin(hostEnvironment.ExtensionsRoot, targetDir) ||
+            fileSystem.PathsEqual(hostEnvironment.ExtensionsRoot, targetDir) ||
+            !fileSystem.PathsEqual(Path.GetDirectoryName(targetDir)!, hostEnvironment.ExtensionsRoot))
         {
-            return;
+            throw new ArgumentException(
+                "The extension directory is outside the extensions root.",
+                nameof(directoryName));
         }
 
-        if (fileSystem.PathsEqual(
-            NormalizeDirectory(previousDir, fileSystem),
-            NormalizeDirectory(targetDir, fileSystem)))
-        {
-            return;
-        }
-
-        TryDeleteDirectory(previousDir);
+        return targetDir;
     }
 
-    private void RemoveExtensionDirectory(Extension extension)
+    private async Task<bool> HasOtherRegistrationAsync(
+        string directory,
+        Guid? ownerId,
+        CancellationToken cancellationToken)
     {
-        if (!TryResolveExtensionRootDirectory(extension, out var directory) || !Directory.Exists(directory))
-        {
-            return;
-        }
-
-        TryDeleteDirectory(directory);
+        var registrations = await extensionRepository.ListAllAsync(cancellationToken).ConfigureAwait(false);
+        return registrations.Any(other =>
+            other.Id != ownerId &&
+            !string.IsNullOrWhiteSpace(other.FilePath) &&
+            fileSystem.IsPathWithin(directory, other.FilePath));
     }
 
     private bool TryResolveExtensionRootDirectory(Extension extension, out string directory)

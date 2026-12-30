@@ -18,7 +18,7 @@ If a tracker rejects a login, searches wait an hour before they log in with the 
 
 ## Feed updates
 
-Check the [job](https://github.com/magpie-media-platform/magpie/blob/main/docs/administration/jobs-and-automation.md#jobs-and-executions) result and the **Available** catalog. Definitions that disappear from a feed are removed together with their configured connections, and so are the definitions of a deleted feed.
+Check the [job](https://github.com/magpie-media-platform/magpie/blob/main/docs/administration/jobs-and-automation.md#jobs-and-executions) result and the **Available** catalog. Definitions that disappear from a feed are removed together with their configured connections, and so are the definitions of a deleted feed. If a definition file is invalid, its indexer keeps the last working version, and the log names the file.
 
 Definitions and feeds make requests with the network access of the Magpie host, so enable only the ones you want.
 
