@@ -1145,7 +1145,8 @@ internal sealed class LibraryImportService(
                 bool Matches(MediaFileCleanupRow candidate) =>
                     candidate.MediaFileId == row.MediaFileId &&
                     candidate.FilePath == row.FilePath &&
-                    candidate.KeepMediaFileId == row.KeepMediaFileId;
+                    candidate.KeepMediaFileId == row.KeepMediaFileId &&
+                    (row.Action != MediaFileCleanupAction.Delete || candidate.KeepFilePath == row.KeepFilePath);
                 var planned = dryRun.Unlink.Any(Matches) ? plan.Unlink.FirstOrDefault(Matches) : null;
                 if (planned is not null &&
                     row.Action == MediaFileCleanupAction.Delete &&
@@ -1167,11 +1168,7 @@ internal sealed class LibraryImportService(
                         row,
                         planned,
                         () => row.Action == MediaFileCleanupAction.Delete
-                            ? DeleteMediaFileAsync(
-                                planned!.CurrentItemId,
-                                planned.MediaFileId,
-                                actingUserId,
-                                cancellationToken)
+                            ? DeleteSupersededFileAsync(planned!, actingUserId, cancellationToken)
                             : contentService.UnlinkFileAsync(
                                 planned!.CurrentItemId,
                                 planned.MediaFileId,
@@ -1190,6 +1187,13 @@ internal sealed class LibraryImportService(
                 Message = "A review row needs a decision, so apply skips it."
             }));
         return results;
+    }
+
+    private static bool CoversEveryItem(MediaFile keep, MediaFile file)
+    {
+        return file.Coverage.All(coverage =>
+            coverage.ContentItemId == keep.ContentItemId ||
+            keep.Coverage.Any(kept => kept.ContentItemId == coverage.ContentItemId));
     }
 
     private static bool MatchesTarget(MediaFileCleanupRow planned, MediaFileCleanupRow row) =>
@@ -1517,11 +1521,13 @@ internal sealed class LibraryImportService(
                 DownloadImportItemJob.FindPrimary(pair.File.FilePath, stayingPaths) is null);
         foreach (var (sidecar, primaryPath) in sidecars)
         {
+            var replaced = keep is not null && CoversEveryItem(keep, sidecar) &&
+                unlinked.Any(file => file.FilePath == primaryPath && CoversEveryItem(keep, file));
             context.Plan.Unlink.Add(await RowAsync(
                     sidecar,
                     false,
                     null,
-                    unlinked.Any(file => file.FilePath == primaryPath) ? keep : null,
+                    replaced ? keep : null,
                     MediaFileCleanupAction.Unlink,
                     $"The sidecar belongs to {primaryPath}, which this plan unlinks.",
                     context,
@@ -1620,13 +1626,15 @@ internal sealed class LibraryImportService(
                 continue;
             }
 
+            var replaced = CoversEveryItem(keep, file);
             context.Plan.Unlink.Add(await RowAsync(
                     file,
                     true,
                     rank,
-                    keep,
+                    replaced ? keep : null,
                     MediaFileCleanupAction.Unlink,
-                    $"Rank {rank} is worse than rank {best} of the copy that stays.",
+                    $"Rank {rank} is worse than rank {best} of the copy that stays." +
+                        (replaced ? string.Empty : " That copy does not cover every item of this file."),
                     context,
                     cancellationToken)
                 .ConfigureAwait(false));
@@ -1698,15 +1706,8 @@ internal sealed class LibraryImportService(
         var operation = await contentFileService
             .DeleteAsync(contentHierarchyItemId, mediaFileId, actingUserId, cancellationToken)
             .ConfigureAwait(false);
-        if (operation.FulfillmentChanged)
-        {
-            await contentService.MaterializeFulfillmentStatusAsync(
-                contentHierarchyItemId,
-                actingUserId,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
-        }
-
-        return operation.Deleted;
+        return await CompleteDeleteAsync(contentHierarchyItemId, operation, actingUserId, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private static string CoverageReason(
@@ -1741,6 +1742,34 @@ internal sealed class LibraryImportService(
 
     private static string TitleMatchText(string value) =>
         FilesystemSubstitutePattern.Replace(value.NormalizeMediaFilename(), " ").Trim();
+
+    private async Task<bool> DeleteSupersededFileAsync(
+        MediaFileCleanupRow planned,
+        Guid? actingUserId,
+        CancellationToken cancellationToken)
+    {
+        var operation = await contentFileService.DeleteSupersededAsync(planned, actingUserId, cancellationToken)
+            .ConfigureAwait(false);
+        return await CompleteDeleteAsync(planned.CurrentItemId, operation, actingUserId, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<bool> CompleteDeleteAsync(
+        Guid contentHierarchyItemId,
+        DeleteContentFileResult operation,
+        Guid? actingUserId,
+        CancellationToken cancellationToken)
+    {
+        if (operation.FulfillmentChanged)
+        {
+            await contentService.MaterializeFulfillmentStatusAsync(
+                contentHierarchyItemId,
+                actingUserId,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+
+        return operation.Deleted;
+    }
 
     private async Task<FileRouteResult> RouteFileAsync(
         ContentHierarchyItem root,

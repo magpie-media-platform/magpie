@@ -184,6 +184,17 @@ public interface IContentFileService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Deletes a file that a better copy replaces.
+    /// </summary>
+    /// <param name="planned">The cleanup row of the file</param>
+    /// <param name="actingUserId">The id of the user that deletes the file</param>
+    /// <param name="cancellationToken">The token that cancels the operation</param>
+    Task<DeleteContentFileResult> DeleteSupersededAsync(
+        MediaFileCleanupRow planned,
+        Guid? actingUserId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Places a staged output file for a media file and updates ancestor fulfillment in the same transaction.
     /// </summary>
     /// <param name="contentHierarchyItemId">The id of the content hierarchy item</param>
