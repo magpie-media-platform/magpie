@@ -569,6 +569,18 @@ internal sealed class DownloadImportItemJob(
             _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, null)
         };
 
+    private static bool WouldLoseSharedContent(MediaFile existing, IEnumerable<Guid> incomingItemIds)
+    {
+        if (existing.Coverage.Count == 0)
+        {
+            return false;
+        }
+
+        var incoming = incomingItemIds.ToHashSet();
+        return !incoming.Contains(existing.ContentItemId) ||
+            existing.Coverage.Any(link => !incoming.Contains(link.ContentItemId));
+    }
+
     public async Task ExecuteAsync(JobContext context, CancellationToken cancellationToken = default)
     {
         if (!TryResolveDownloadId(context, out var rawDownloadId))
@@ -1632,30 +1644,48 @@ internal sealed class DownloadImportItemJob(
         return assessment.IsAcceptable is true ? null : SkipReason.NotAnUpgrade;
     }
 
-    private async Task<bool> IsSameItemUpgradeAsync(
+    private async Task<ImportCollisionMode> ResolveCollisionModeAsync(
         Release release,
         ImportFileOperation operation,
+        MediaFile? existing,
+        RootFolder ownerRoot,
+        ImportCollisionMode mode,
         CancellationToken cancellationToken)
     {
-        var existing = await mediaFileRepository.GetByPathAsync(operation.Destination, cancellationToken)
-            .ConfigureAwait(false);
-        if (existing is null)
+        if (existing is null ||
+            ownerRoot.UpgradeFileHandling != UpgradeFileHandling.Replace && mode != ImportCollisionMode.Replace)
         {
-            return false;
+            return mode;
         }
 
-        var owner = (await contentRepository.QueryAsync(
-            new ContentItemQuery { ContentHierarchyItemId = operation.ContentHierarchyItemId },
-            new() { PageNumber = 1, PageSize = 2 },
-            null,
-            cancellationToken).ConfigureAwait(false)).Items.SingleOrDefault();
-        return owner?.Id == existing.ContentItemId &&
+        var incoming = await contentRepository.QueryAllAsync(
+            new ContentItemQuery
+            {
+                ContentHierarchyItemIds = [operation.ContentHierarchyItemId, .. operation.CoveredHierarchyItemIds ?? []]
+            },
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (WouldLoseSharedContent(existing, incoming.Select(item => item.Id)))
+        {
+            if (mode == ImportCollisionMode.Skip)
+            {
+                return mode;
+            }
+
+            throw new InvalidOperationException(
+                $"Destination file {operation.Destination} is shared with items the replacement does not cover.");
+        }
+
+        if (ownerRoot.UpgradeFileHandling == UpgradeFileHandling.Replace &&
+            incoming.Any(item => item.ContentHierarchyItemId == operation.ContentHierarchyItemId &&
+                item.Id == existing.ContentItemId) &&
             (await releaseEvaluationService.AssessForContentAsync(
-                release,
-                [],
-                operation.ContentHierarchyItemId,
-                cancellationToken).ConfigureAwait(false))
-            .IsAcceptable is true;
+                release, [], operation.ContentHierarchyItemId, cancellationToken).ConfigureAwait(false))
+                .IsAcceptable is true)
+        {
+            return ImportCollisionMode.Replace;
+        }
+
+        return mode;
     }
 
     private async Task<ImportOperation> BuildImportOperationAsync(
@@ -2035,10 +2065,9 @@ internal sealed class DownloadImportItemJob(
                     continue;
                 }
 
-                if (importedAttemptIds.Count > 0 &&
-                    (await mediaFileRepository.GetByPathAsync(op.Destination, cancellationToken)
-                        .ConfigureAwait(false))?.DownloadId is { } placedBy &&
-                    importedAttemptIds.Contains(placedBy))
+                var existing = await mediaFileRepository.GetByPathAsync(op.Destination, cancellationToken)
+                    .ConfigureAwait(false);
+                if (existing?.DownloadId is { } placedBy && importedAttemptIds.Contains(placedBy))
                 {
                     placedByImportedAttempt = true;
                     continue;
@@ -2048,14 +2077,13 @@ internal sealed class DownloadImportItemJob(
                     matchedItems[op.ContentHierarchyItemId].EffectiveRootFolderId,
                     cancellationToken).ConfigureAwait(false)
                     ?? throw new ImportTargetMissingException("The import owner has no configured root folder.");
-                var effectiveCollisionMode = collisionMode ?? ownerRoot.DefaultImportCollisionMode;
-                if (ownerRoot.UpgradeFileHandling == UpgradeFileHandling.Replace &&
-                    await IsSameItemUpgradeAsync(release, op, cancellationToken).ConfigureAwait(false))
-                {
-                    replaceTargets.Add(op.Destination);
-                    filteredOps.Add(op);
-                    continue;
-                }
+                var effectiveCollisionMode = await ResolveCollisionModeAsync(
+                    release,
+                    op,
+                    existing,
+                    ownerRoot,
+                    collisionMode ?? ownerRoot.DefaultImportCollisionMode,
+                    cancellationToken).ConfigureAwait(false);
 
                 switch (effectiveCollisionMode)
                 {
@@ -3110,9 +3138,13 @@ internal sealed class DownloadImportItemJob(
                         var hadReplaceSnapshot = replaceSnapshots.TryGetValue(op.Destination, out var snapshot);
                         var probe = probes[op.Destination];
 
-                        var prior = hadReplaceSnapshot
-                            ? snapshot.ExistingMediaFile
-                            : await mediaFileRepository.GetByPathAsync(op.Destination, ct).ConfigureAwait(false);
+                        var prior = await mediaFileRepository.GetByPathAsync(op.Destination, ct).ConfigureAwait(false);
+                        if (hadReplaceSnapshot && prior?.Id != snapshot.ExistingMediaFile?.Id)
+                        {
+                            throw new InvalidOperationException(
+                                $"The media file at {op.Destination} changed during import.");
+                        }
+
                         if (!hadReplaceSnapshot && prior is not null && prior.ContentItemId != contentItem.Id)
                         {
                             throw new InvalidOperationException(
@@ -3120,22 +3152,30 @@ internal sealed class DownloadImportItemJob(
                                 $"The job cannot import download {download.Id}");
                         }
 
+                        var coveredItemIds = (op.CoveredHierarchyItemIds ?? [])
+                            .Select(id => groups.First(candidate =>
+                                candidate.ContentItem.ContentHierarchyItemId == id).ContentItem.Id)
+                            .ToList();
                         if (prior is not null)
                         {
-                            foreach (var coveredId in op.CoveredHierarchyItemIds ?? [])
+                            if (hadReplaceSnapshot &&
+                                WouldLoseSharedContent(prior, coveredItemIds.Prepend(contentItem.Id)))
                             {
-                                var coveredItemId = groups.First(candidate =>
-                                    candidate.ContentItem.ContentHierarchyItemId == coveredId).ContentItem.Id;
-                                if (prior.Coverage.All(coverage => coverage.ContentItemId != coveredItemId))
-                                {
-                                    prior.Coverage.Add(new() { MediaFileId = prior.Id, ContentItemId = coveredItemId });
-                                }
+                                throw new InvalidOperationException(
+                                    $"The shared coverage of {op.Destination} changed during import.");
+                            }
+
+                            prior.Coverage.Clear();
+                            foreach (var coveredItemId in coveredItemIds)
+                            {
+                                prior.Coverage.Add(new() { MediaFileId = prior.Id, ContentItemId = coveredItemId });
                             }
 
                             await mediaFileRepository
                                 .UpdateAsync(
                                     prior with
                                     {
+                                        ContentItemId = contentItem.Id,
                                         FileKind = probe.FileKind.ToString(),
                                         MimeType = probe.MimeType,
                                         FileSize = probe.FileSize,
@@ -3175,13 +3215,9 @@ internal sealed class DownloadImportItemJob(
                             CreatedAt = now,
                             CreatedByUserId = userId,
                         };
-                        foreach (var coveredId in op.CoveredHierarchyItemIds ?? [])
+                        foreach (var coveredItemId in coveredItemIds)
                         {
-                            mediaFile.Coverage.Add(new()
-                            {
-                                ContentItemId = groups.First(candidate =>
-                                    candidate.ContentItem.ContentHierarchyItemId == coveredId).ContentItem.Id
-                            });
+                            mediaFile.Coverage.Add(new() { ContentItemId = coveredItemId });
                         }
 
                         await mediaFileRepository.CreateAsync(mediaFile, userId, ct).ConfigureAwait(false);
