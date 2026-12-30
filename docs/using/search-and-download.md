@@ -58,7 +58,11 @@ After import, an **Upgradable** [fulfillment state](monitoring-and-wishlists.md#
 | **Force start** | Starts the download immediately, ahead of the queue. | Manager |
 | **Stop** | Stops the transfer. It stays in history as **Cancelled** and its files stay on disk. | Manager |
 | **Forget** | Removes Magpie's record of the download. The download and files stay in the client. | Manager |
-| **Remove** | Removes the download from the client and deletes its files and record. | Manager |
+| **Remove** | Removes the download and its files from the client, and deletes its record. If the download already left the client, only the record is deleted. | Manager |
+
+When you select every page, **Forget** and **Remove** apply only to the downloads that the confirmation counts, not to ones that arrive while it is open.
+
+Magpie refuses both while an interrupted import is still restoring files. **Remove** also refuses while another download still needs the same files. In that case, **Forget** can still delete the record.
 
 To remove an imported library file, use the title's [file actions](files.md#unlinking-or-deleting-a-file). To remove the title and its descendants, use [Remove from library](collection.md#removing-a-title).
 

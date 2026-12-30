@@ -337,6 +337,21 @@ describe('useDownloads', () => {
         it.each([
             ['bulkForgetDownloads', '/downloads/bulk/delete'],
             ['bulkRemoveDownloads', '/downloads/bulk/remove'],
+        ] as const)('posts %s only with confirmed ids', async (action, route) => {
+            mockApiGet.mockResolvedValue(mockPagedResponse);
+            mockApiPost.mockResolvedValue({ count: 2, error: null });
+            const { result } = renderHook(() => useDownloads(), { wrapper: createWrapper() });
+            const ids = ['download-1', 'download-3'];
+
+            await act(async () => {
+                await result.current[action](ids);
+            });
+
+            expect(mockApiPost).toHaveBeenCalledWith(route, { ids });
+            expect(mockApiDelete).not.toHaveBeenCalled();
+        });
+
+        it.each([
             ['bulkPauseDownloads', '/downloads/bulk/pause'],
             ['bulkResumeDownloads', '/downloads/bulk/resume'],
             ['bulkStopDownloads', '/downloads/bulk/stop'],

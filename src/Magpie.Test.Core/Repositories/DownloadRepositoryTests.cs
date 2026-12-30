@@ -980,6 +980,68 @@ public sealed class DownloadRepositoryTests
         }
     }
 
+    [TestCase(DownloadStatus.Importing, false)]
+    [TestCase(DownloadStatus.Imported, false)]
+    [TestCase(DownloadStatus.Failed, true)]
+    public async Task DeleteAsync_KeepsRecoveryData_WhenTheImportCanStillRestoreFiles(
+        DownloadStatus status,
+        bool expectedDeleted)
+    {
+        // Arrange
+        var download = new Download
+        {
+            DownloadClientId = _downloadClientId,
+            Title = "Interrupted",
+            ExternalId = "interrupted",
+            Status = status,
+            ImportRecoveryState = "recovery paths"
+        };
+        _context.Downloads.Add(download);
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+
+        // Act
+        var deleted = await _subject.DeleteAsync(download.Id, _userId).ConfigureAwait(false);
+
+        // Assert
+        Assert.That(deleted, Is.EqualTo(expectedDeleted));
+    }
+
+    [Test]
+    public async Task BulkDeleteAsync_DeletesTheOthersAndReportsTheKeptDownload_WhenOneIsRestoringFiles()
+    {
+        // Arrange
+        var restoring = new Download
+        {
+            DownloadClientId = _downloadClientId,
+            Title = "Interrupted",
+            ExternalId = "interrupted",
+            Status = DownloadStatus.Importing,
+            ImportRecoveryState = "recovery paths"
+        };
+        var other = new Download
+        {
+            DownloadClientId = _downloadClientId,
+            Title = "Other",
+            ExternalId = "other",
+            Status = DownloadStatus.Imported
+        };
+        _context.Downloads.AddRange(restoring, other);
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+
+        // Act
+        var result = await _subject.BulkDeleteAsync(new() { Ids = [restoring.Id, other.Id] }, _userId)
+            .ConfigureAwait(false);
+
+        // Assert
+        var remaining = await _context.Downloads.AsNoTracking().Select(d => d.Id).ToListAsync().ConfigureAwait(false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(1));
+            Assert.That(result.Error, Does.Contain("still restoring files"));
+            Assert.That(remaining, Is.EqualTo([restoring.Id]));
+        }
+    }
+
     [Test]
     public async Task DeleteAsync_ReturnsFalse_WhenNotExists()
     {

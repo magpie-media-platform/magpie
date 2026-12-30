@@ -950,18 +950,20 @@ internal sealed class DownloadRepository(
     {
         try
         {
-            await context.Downloads
-                .Where(download => download.Id == id)
-                .ExecuteUpdateAsync(
-                    setters => setters.SetProperty(download => download.ModifiedAt, download => download.ModifiedAt),
-                    cancellationToken)
-                .ConfigureAwait(false);
+            await LockRowsAsync(context.Downloads.Where(d => d.Id == id), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "The download repository failed to lock download {DownloadId}.", id);
             throw;
         }
+    }
+
+    private static Task<int> LockRowsAsync(IQueryable<Download> downloads, CancellationToken cancellationToken)
+    {
+        return downloads.ExecuteUpdateAsync(
+            setters => setters.SetProperty(d => d.ModifiedAt, d => d.ModifiedAt),
+            cancellationToken);
     }
 
     public async Task<BulkResult> BulkPatchAsync(
@@ -1098,23 +1100,29 @@ internal sealed class DownloadRepository(
                 async ct =>
                 {
                     var now = _time.GetUtcNow().UtcDateTime;
-                    var ids = await ResolveBulkTargetIdsAsync(action, cancellationToken).ConfigureAwait(false);
+                    var ids = await ResolveBulkTargetIdsAsync(action, ct).ConfigureAwait(false);
                     if (ids.Count == 0)
                     {
                         return new BulkResult { Count = 0 };
                     }
 
-                    affectedScope = await ListScopedContentAsync(ids, ct).ConfigureAwait(false);
-
-                    var affectedHierarchyItemIds = HierarchyItemIdsOf(affectedScope);
-
-                    deletedIds = await context.Downloads
-                        .AsNoTracking()
-                        .Where(d => ids.Contains(d.Id))
+                    var selected = context.Downloads.Where(d => ids.Contains(d.Id));
+                    var locked = await LockRowsAsync(selected, ct).ConfigureAwait(false);
+                    deletedIds = await selected
+                        .Where(d => d.ImportRecoveryState == null || DownloadStatuses.Failures.Contains(d.Status))
                         .Select(d => d.Id)
                         .ToListAsync(ct)
                         .ConfigureAwait(false);
+                    var error = deletedIds.Count == locked
+                        ? null
+                        : "Downloads whose import is still restoring files were kept. Try again when it finishes.";
+                    if (deletedIds.Count == 0)
+                    {
+                        return new BulkResult { Count = 0, Error = error };
+                    }
 
+                    affectedScope = await ListScopedContentAsync(deletedIds, ct).ConfigureAwait(false);
+                    var affectedHierarchyItemIds = HierarchyItemIdsOf(affectedScope);
                     var affected = await context.Downloads
                         .Where(d => deletedIds.Contains(d.Id))
                         .ExecuteDeleteAsync(ct)
@@ -1138,7 +1146,7 @@ internal sealed class DownloadRepository(
                         deletedByUserId,
                         ct).ConfigureAwait(false);
 
-                    return new BulkResult { Count = affected };
+                    return new BulkResult { Count = affected, Error = error };
                 },
                 cancellationToken).ConfigureAwait(false);
 
@@ -2763,7 +2771,8 @@ internal sealed class DownloadRepository(
 
                     var model = await (
                         from d in context.Downloads.AsNoTracking()
-                        where d.Id == id
+                        where d.Id == id &&
+                            (d.ImportRecoveryState == null || DownloadStatuses.Failures.Contains(d.Status))
                         select new { d.Title })
                         .FirstOrDefaultAsync(cancellationToken)
                         .ConfigureAwait(false);

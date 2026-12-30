@@ -38,6 +38,7 @@ import {
     useDownload,
     useDownloads,
     useDownloadStatusTotal,
+    resolveDownloadIds,
     type ApiDownload,
     type DownloadStatusValue,
     type DownloadQueryParams,
@@ -49,6 +50,7 @@ import { useBulkSelection, type BulkSelection } from '@/hooks/useBulkSelection';
 import { useDownloadClients } from '@/hooks/useDownloadClients';
 import { useCardLayout } from '@/hooks/ui/useCardLayout';
 import { useInstanceName } from '@/hooks/useInstanceName';
+import { isApiError } from '@/lib/api';
 import { formatDateTime } from '@/lib/dateFormatting';
 import { displayLineageLeafTitle } from '@/lib/downloadTitle';
 import { type DownloadClientOption, type DownloadFilterState } from '@/types';
@@ -119,11 +121,8 @@ type HistoryUrlFilters = {
 
 interface ConfirmTarget {
     allPages: boolean;
-    count: number;
     ids: string[];
     records: ApiDownload[];
-    filter: DownloadBulkFilter;
-    excludeIds: string[];
     selection?: BulkSelection;
 }
 
@@ -390,14 +389,26 @@ export function DownloadsPage() {
     const [detailsDownload, setDetailsDownload] = useState<ApiDownload | null>(null);
     const detailsQuery = useDownload(detailsDownload?.id);
 
+    const pendingSelection = useRef<AbortController | null>(null);
+    const [checkingSelection, setCheckingSelection] = useState(false);
+    useEffect(() => {
+        return () => pendingSelection.current?.abort();
+    }, [
+        activeTab,
+        queueSelection.resolve,
+        historySelection.resolve,
+        queueBulkFilter,
+        historyBulkFilter,
+        forgetTarget,
+        removeTarget,
+        detailsDownload,
+    ]);
+
     const singleTarget = useCallback(
         (download: ApiDownload): ConfirmTarget => ({
             allPages: false,
-            count: 1,
             ids: [download.id],
             records: [download],
-            filter: {},
-            excludeIds: [],
         }),
         [],
     );
@@ -447,17 +458,24 @@ export function DownloadsPage() {
             failureDescription: string;
         };
     }) => {
-        if (!target || target.count === 0) {
+        if (!target || target.ids.length === 0) {
             return;
         }
         setBusy(true);
         try {
-            let count = target.count;
+            let count = target.ids.length;
             if (target.allPages) {
-                const result = await bulk({
-                    filter: target.filter,
-                    excludeIds: target.excludeIds,
-                });
+                const result = await bulk(target.ids);
+                if (result.error && result.count > 0) {
+                    toast({
+                        title: texts.successTitle(result.count),
+                        description: result.error,
+                        variant: 'warning',
+                        duration: Infinity,
+                    });
+                    target.selection?.clear();
+                    return;
+                }
                 if (showBulkResultError(result.error)) {
                     return;
                 }
@@ -471,17 +489,15 @@ export function DownloadsPage() {
                     return;
                 }
                 count = result.count;
-            } else {
+            } else if (target.selection) {
                 const { succeededIds, failedCount } = await runPerDownloadActions(target.ids, perId);
                 if (failedCount > 0) {
                     succeededIds.forEach((id) => target.selection?.toggleRow(id, false));
-                    if (target.selection) {
-                        showPerDownloadFailures(succeededIds.length, failedCount, texts.action);
-                    } else {
-                        toast({ title: 'Error', description: texts.failureDescription, variant: 'error' });
-                    }
+                    showPerDownloadFailures(succeededIds.length, failedCount, texts.action);
                     return;
                 }
+            } else {
+                await perId(target.ids[0]);
             }
             toast({
                 title: texts.successTitle(count),
@@ -489,8 +505,9 @@ export function DownloadsPage() {
                 variant: 'success',
             });
             target.selection?.clear();
-        } catch {
-            toast({ title: 'Error', description: texts.failureDescription, variant: 'error' });
+        } catch (error) {
+            const description = isApiError(error) && error.status === 409 ? error.message : texts.failureDescription;
+            toast({ title: 'Error', description, variant: 'error' });
         } finally {
             setBusy(false);
             setTarget(null);
@@ -525,7 +542,10 @@ export function DownloadsPage() {
                 action: 'remove',
                 noneTitle: 'No downloads removed',
                 successTitle: (count) => (count === 1 ? 'Download removed' : `${count} downloads removed`),
-                successDescription: () => 'Removed the download and its files from the download client.',
+                successDescription: () =>
+                    removeRecord?.clientRemovedAt
+                        ? 'Removed the history record. No files were deleted.'
+                        : 'Removed the download and its files from the download client.',
                 failureDescription: 'Failed to remove download and files',
             },
         });
@@ -864,7 +884,7 @@ export function DownloadsPage() {
         totalCount: number,
         mobile = false,
     ) => {
-        const { allPages, hasSelection, selectedCount } = selection;
+        const { allPages, hasSelection } = selection;
         const pausable = selectedRecords.filter((d) => Boolean(d.canPause)).map((d) => d.id);
         const resumable = selectedRecords.filter((d) => Boolean(d.canResume)).map((d) => d.id);
         const stoppable = selectedRecords.filter((d) => stoppableStatuses.has(d.status)).map((d) => d.id);
@@ -873,27 +893,36 @@ export function DownloadsPage() {
         const canPause = allPages || pausable.length > 0;
         const canStop = allPages || stoppable.length > 0;
 
-        const toConfirmTarget = (): ConfirmTarget => {
+        const openConfirmation = async (setTarget: (target: ConfirmTarget) => void) => {
             const resolved = selection.resolve();
-            return resolved.mode === 'all'
-                ? {
-                      allPages: true,
-                      count: selectedCount,
-                      ids: [],
-                      records: [],
-                      filter: bulkFilter,
-                      excludeIds: resolved.excludeIds,
-                      selection,
-                  }
-                : {
-                      allPages: false,
-                      count: selectedCount,
-                      ids: resolved.ids,
-                      records: selectedRecords,
-                      filter: bulkFilter,
-                      excludeIds: [],
-                      selection,
-                  };
+            if (resolved.mode === 'ids') {
+                setTarget({ allPages: false, ids: resolved.ids, records: selectedRecords, selection });
+                return;
+            }
+
+            const request = new AbortController();
+            pendingSelection.current = request;
+            setCheckingSelection(true);
+            try {
+                const ids = await resolveDownloadIds(
+                    { filter: bulkFilter, excludeIds: resolved.excludeIds },
+                    request.signal,
+                );
+                if (request.signal.aborted) return;
+                if (ids.length === 0) {
+                    toast({ title: 'No matching downloads remain', variant: 'warning' });
+                    selection.clear();
+                    return;
+                }
+                setTarget({ allPages: true, ids, records: [], selection });
+            } catch {
+                if (!request.signal.aborted) {
+                    toast({ title: 'Could not load the selected downloads. Try again.', variant: 'error' });
+                }
+            } finally {
+                pendingSelection.current = null;
+                setCheckingSelection(false);
+            }
         };
 
         const actions = (
@@ -942,8 +971,8 @@ export function DownloadsPage() {
                         <Button
                             variant="warning"
                             size="sm"
-                            disabled={!hasSelection}
-                            onClick={() => setForgetTarget(toConfirmTarget())}
+                            disabled={!hasSelection || checkingSelection}
+                            onClick={() => openConfirmation(setForgetTarget)}
                             aria-label="Forget"
                             data-action="bulk-forget"
                         >
@@ -953,8 +982,8 @@ export function DownloadsPage() {
                         <Button
                             variant="destructive"
                             size="sm"
-                            disabled={!hasSelection}
-                            onClick={() => setRemoveTarget(toConfirmTarget())}
+                            disabled={!hasSelection || checkingSelection}
+                            onClick={() => openConfirmation(setRemoveTarget)}
                             aria-label="Remove"
                             data-action="bulk-remove"
                         >
@@ -1030,8 +1059,8 @@ export function DownloadsPage() {
     const queuePlaceholder = queueInitialLoading ? loadingState : queueEmptyState;
     const historyPlaceholder = historyInitialLoading ? loadingState : historyEmptyState;
 
-    const forgetCount = forgetTarget?.count ?? 0;
-    const removeCount = removeTarget?.count ?? 0;
+    const forgetCount = forgetTarget?.ids.length ?? 0;
+    const removeCount = removeTarget?.ids.length ?? 0;
     const forgetRecord = forgetCount === 1 ? forgetTarget?.records[0] : undefined;
     const removeRecord = removeCount === 1 ? removeTarget?.records[0] : undefined;
     const downloadLabel = forgetCount === 1 ? 'this download' : `these ${forgetCount} downloads`;
@@ -1322,9 +1351,10 @@ export function DownloadsPage() {
                             displayLineageLeafTitle(removeRecord)
                         ) : (
                             selectedDownloads
-                        )}{' '}
-                        and all associated files from the download client? The files will be deleted from disk. This
-                        cannot be undone.
+                        )}
+                        {removeRecord?.clientRemovedAt
+                            ? ' from history? This transfer already left the client. No files will be deleted.'
+                            : ' and all associated files from the download client? The files will be deleted from disk. This cannot be undone.'}
                     </>
                 }
             />

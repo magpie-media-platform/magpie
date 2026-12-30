@@ -901,6 +901,36 @@ describe('DownloadsPage row actions', () => {
         expect(mockApiDelete).not.toHaveBeenCalledWith('/downloads/dl-1/files');
     });
 
+    it('explains that removing a stopped history entry leaves files alone', async () => {
+        const user = userEvent.setup();
+        setupApiGet([{ ...mockApiDownloads[6], status: 'Cancelled', clientRemovedAt: '2024-01-15T11:00:00Z' }]);
+        vi.mocked(apiDelete).mockResolvedValue(undefined);
+        render(<DownloadsPage />, { wrapper: createTestWrapper(createTestQueryClient()) });
+
+        await user.click(screen.getByRole('tab', { name: /history/i }));
+        await screen.findByText('The Bear');
+        await openRowMenu(user, /actions for the bear/i);
+        await user.click(await screen.findByRole('menuitem', { name: /^remove$/i }));
+        const dialog = await screen.findByRole('dialog');
+        expect(dialog).toHaveTextContent('No files will be deleted.');
+        await user.click(within(dialog).getByRole('button', { name: /^remove$/i }));
+        expect(await screen.findByText('Removed the history record. No files were deleted.')).toBeInTheDocument();
+    });
+
+    it.each(['Forget', 'Remove'])('explains a recovery conflict when %s is refused', async (action) => {
+        const user = userEvent.setup();
+        const reason = 'Wait for import recovery to finish.';
+        vi.mocked(apiDelete).mockRejectedValueOnce(new ApiError(409, reason));
+        render(<DownloadsPage />, { wrapper: createTestWrapper(createTestQueryClient()) });
+
+        await screen.findByText('Breaking Bad');
+        await openRowMenu(user, /actions for breaking bad/i);
+        await user.click(await screen.findByRole('menuitem', { name: action }));
+        await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: action }));
+
+        expect(await screen.findByText(reason)).toBeInTheDocument();
+    });
+
     it('Remove confirms then issues DELETE /downloads/{id}/files', async () => {
         const user = userEvent.setup();
         const mockApiDelete = vi.mocked(apiDelete);
@@ -2604,11 +2634,17 @@ describe('DownloadsPage permission gating', () => {
 });
 
 describe('DownloadsPage select all across pages', () => {
+    const lookupDownloads = vi.fn<(url: string) => Promise<PagedDownloads>>();
+
     function setupApiGetWithLargeTotal(source: ApiDownload[] = mockApiDownloads) {
         const mockApiGet = vi.mocked(apiGet);
+        lookupDownloads.mockImplementation((url) => Promise.resolve(respondDownloads(url, source)));
         mockApiGet.mockImplementation((url: string) => {
             if (url === '/download-clients') {
                 return Promise.resolve(mockApiClients);
+            }
+            if (url.includes('pageSize=500')) {
+                return lookupDownloads(url);
             }
             if (url.startsWith('/downloads')) {
                 if (url.includes('pageSize=25')) {
@@ -2636,6 +2672,85 @@ describe('DownloadsPage select all across pages', () => {
         await user.click(within(getTable()).getByRole('checkbox', { name: /^select all$/i }));
     }
 
+    it('keeps the 26 confirmed attempts when automation adds a 27th before Remove', async () => {
+        const user = userEvent.setup();
+        const client = createTestQueryClient();
+        const downloads = Array.from({ length: 26 }, (_, i) => ({
+            ...mockApiDownloads[0],
+            id: `original-${i}`,
+            contentHierarchyName: `Transfer ${i}`,
+        }));
+        setupApiGet(downloads);
+        const ids = downloads.map((d) => d.id);
+        const post = vi.mocked(apiPost).mockResolvedValue({ count: 26, error: null });
+        render(<DownloadsPage />, { wrapper: createTestWrapper(client) });
+
+        await selectWholePage(user, 'Transfer 0');
+        await user.click(screen.getByRole('button', { name: /select all 26 across all pages/i }));
+        const bar = document.querySelector('[data-component="downloads-bulk-bar-queue"]') as HTMLElement;
+        await user.click(within(bar).getByRole('button', { name: 'Remove' }));
+        const dialog = await screen.findByRole('dialog');
+        expect(dialog).toHaveTextContent('Remove 26 downloads');
+        expect(post).not.toHaveBeenCalled();
+
+        downloads.unshift({ ...downloads[0], id: 'new-transfer', contentHierarchyName: 'Latest transfer' });
+        await act(async () => {
+            await client.invalidateQueries({ queryKey: ['downloads'] });
+        });
+        await waitFor(() => expect(within(getTable()).getByText('Latest transfer')).toBeInTheDocument());
+        expect(dialog).toHaveTextContent('Remove 26 downloads');
+        await user.click(within(dialog).getByRole('button', { name: 'Remove' }));
+
+        expect(post).toHaveBeenCalledTimes(1);
+        expect(post).toHaveBeenLastCalledWith('/downloads/bulk/remove', { ids });
+        expect(apiDelete).not.toHaveBeenCalled();
+    });
+
+    it('does not open a stale confirmation when the selection changes during lookup', async () => {
+        const user = userEvent.setup();
+        let complete!: (page: PagedDownloads) => void;
+        lookupDownloads.mockReturnValueOnce(new Promise((resolve) => (complete = resolve)));
+        render(<DownloadsPage />, { wrapper: createTestWrapper(createTestQueryClient()) });
+        await selectWholePage(user);
+        await user.click(screen.getByRole('button', { name: /select all 40 across all pages/i }));
+
+        const bar = document.querySelector('[data-component="downloads-bulk-bar-queue"]') as HTMLElement;
+        await user.click(within(bar).getByRole('button', { name: 'Forget' }));
+        expect(within(bar).getByRole('button', { name: 'Remove' })).toBeDisabled();
+        await user.click(within(getTable()).getByRole('checkbox', { name: /select breaking bad/i }));
+        await act(async () => complete({ items: [mockApiDownloads[0]], pageNumber: 1, pageSize: 500, totalItems: 1 }));
+
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(apiPost).not.toHaveBeenCalled();
+        expect(apiDelete).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { empty: true, message: 'No matching downloads remain' },
+        { empty: false, message: 'Could not load the selected downloads. Try again.' },
+    ])(
+        'does not fall back to a live removal filter when lookup fails or is empty ($empty)',
+        async ({ empty, message }) => {
+            const user = userEvent.setup();
+            lookupDownloads.mockImplementationOnce(() =>
+                empty
+                    ? Promise.resolve({ items: [], pageNumber: 1, pageSize: 500, totalItems: 0 })
+                    : Promise.reject(new Error('offline')),
+            );
+            render(<DownloadsPage />, { wrapper: createTestWrapper(createTestQueryClient()) });
+
+            await selectWholePage(user);
+            await user.click(screen.getByRole('button', { name: /select all 40 across all pages/i }));
+            const bar = document.querySelector('[data-component="downloads-bulk-bar-queue"]') as HTMLElement;
+            await user.click(within(bar).getByRole('button', { name: 'Remove' }));
+
+            expect(await screen.findByText(message)).toBeInTheDocument();
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+            expect(apiPost).not.toHaveBeenCalled();
+            expect(apiDelete).not.toHaveBeenCalled();
+        },
+    );
+
     it('offers to select all matching rows once the whole page is checked', async () => {
         const user = userEvent.setup();
         render(<DownloadsPage />, { wrapper: createTestWrapper(createTestQueryClient()) });
@@ -2654,10 +2769,17 @@ describe('DownloadsPage select all across pages', () => {
             'Magpie stopped tracking them. The transfers are left in the download client.',
         ],
         ['Remove', '/downloads/bulk/remove', 'Removed the download and its files from the download client.'],
-    ])('bulk %s across pages sends one filtered request', async (action, route, description) => {
+    ])('bulk %s resolves exclusions first and submits only the confirmed ids', async (action, route, description) => {
         const user = userEvent.setup();
         const mockApiPost = vi.mocked(apiPost);
-        mockApiPost.mockResolvedValue({ count: 40, error: null });
+        const ids = ['dl-2', 'dl-3', 'off-page'];
+        lookupDownloads.mockResolvedValueOnce({
+            items: ['dl-1', ...ids].map((id) => ({ ...mockApiDownloads[0], id })),
+            pageNumber: 1,
+            pageSize: 500,
+            totalItems: 4,
+        });
+        mockApiPost.mockResolvedValue({ count: ids.length, error: null });
         render(<DownloadsPage />, { wrapper: createTestWrapper(createTestQueryClient()) });
 
         await selectWholePage(user);
@@ -2666,20 +2788,16 @@ describe('DownloadsPage select all across pages', () => {
         await user.click(within(banner).getByRole('button', { name: /select all 40 across all pages/i }));
 
         const bar = document.querySelector('[data-component="downloads-bulk-bar-queue"]') as HTMLElement;
+        await user.click(within(getTable()).getByRole('checkbox', { name: /select breaking bad/i }));
         await user.click(within(bar).getByRole('button', { name: action }));
 
         const dialog = await screen.findByRole('dialog');
+        expect(dialog).toHaveTextContent(`${action} 3 downloads`);
         expect(within(dialog).queryByRole('switch', { name: 'Also delete files from disk' })).not.toBeInTheDocument();
         await user.click(within(dialog).getByRole('button', { name: action }));
 
         await waitFor(() => expect(mockApiPost).toHaveBeenCalledTimes(1));
-        expect(mockApiPost).toHaveBeenCalledWith(route, {
-            filter: {
-                downloadClientId: undefined,
-                statuses: ['Grabbed', 'Queued', 'Downloading', 'Paused', 'Stalled'],
-                excludeIds: [],
-            },
-        });
+        expect(mockApiPost).toHaveBeenLastCalledWith(route, { ids });
         expect(apiDelete).not.toHaveBeenCalled();
         expect(await screen.findByText(description)).toBeInTheDocument();
     });
@@ -2698,6 +2816,13 @@ describe('DownloadsPage select all across pages', () => {
     ])('bulk $action across History pages uses the filtered result count', async (config) => {
         const user = userEvent.setup();
         const mockApiPost = vi.mocked(apiPost);
+        const ids = Array.from({ length: 40 }, (_, i) => `hist-${i}`);
+        lookupDownloads.mockResolvedValueOnce({
+            items: ids.map((id) => ({ ...mockApiDownloads[0], id })),
+            pageNumber: 1,
+            pageSize: 500,
+            totalItems: 40,
+        });
         mockApiPost.mockResolvedValue({ count: 17, error: null });
         render(<DownloadsPage />, { wrapper: createTestWrapper(createTestQueryClient()) });
 
@@ -2716,13 +2841,7 @@ describe('DownloadsPage select all across pages', () => {
         );
 
         await waitFor(() => expect(mockApiPost).toHaveBeenCalledTimes(1));
-        expect(mockApiPost).toHaveBeenCalledWith(config.route, {
-            filter: {
-                downloadClientId: undefined,
-                statuses: ['Downloaded', 'Importing', 'Imported', 'Failed', 'Faulted', 'Cancelled'],
-                excludeIds: [],
-            },
-        });
+        expect(mockApiPost).toHaveBeenLastCalledWith(config.route, { ids });
         await waitFor(() => expect(screen.getByText(config.successTitle)).toBeInTheDocument());
         expect(apiDelete).not.toHaveBeenCalled();
     });
@@ -2791,6 +2910,21 @@ describe('DownloadsPage select all across pages', () => {
         await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: config.button }));
 
         await waitFor(() => expect(screen.getByText(`${config.action} bulk failure`)).toBeInTheDocument());
+    });
+
+    it('shows the removed count and the failures when part of an all-pages Remove fails', async () => {
+        const user = userEvent.setup();
+        vi.mocked(apiPost).mockResolvedValue({ count: 3, error: 'Failed to remove 1 download.' });
+        render(<DownloadsPage />, { wrapper: createTestWrapper(createTestQueryClient()) });
+
+        await selectWholePage(user);
+        await user.click(screen.getByRole('button', { name: /select all 40 across all pages/i }));
+        const bar = document.querySelector('[data-component="downloads-bulk-bar-queue"]') as HTMLElement;
+        await user.click(within(bar).getByRole('button', { name: 'Remove' }));
+        await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove' }));
+
+        expect(await screen.findByText('3 downloads removed')).toBeInTheDocument();
+        expect(screen.getByText('Failed to remove 1 download.')).toBeInTheDocument();
     });
 
     it('keeps all-pages Start and Pause available when the current page does not support them', async () => {

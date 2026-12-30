@@ -134,6 +134,14 @@ internal sealed class DownloadService(
             failedTransition ? now : current.FailedAt);
     }
 
+    private static bool NeedsTransfer(Download attempt)
+    {
+        return attempt.ImportRecoveryState is not null ||
+            attempt.ClientRemovedAt is null &&
+            (!DownloadStatuses.Finished.Contains(attempt.Status) ||
+                attempt is { Status: DownloadStatus.Imported, HeldByPolicy: true });
+    }
+
     public async Task<GrabResult> GrabAsync(
         Release release,
         DownloadClient source,
@@ -433,13 +441,7 @@ internal sealed class DownloadService(
             return await downloadRepository.DeleteAsync(id, null, cancellationToken).ConfigureAwait(false);
         }
 
-        var download = await downloadRepository.GetByIdAsync(id, cancellationToken).ConfigureAwait(false);
-        if (download is null)
-        {
-            return false;
-        }
-
-        return await DeleteWithFilesAsync(download, cancellationToken).ConfigureAwait(false);
+        return await DeleteWithFilesAsync(id, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<BulkResult> BulkCancelAsync(
@@ -484,7 +486,7 @@ internal sealed class DownloadService(
         var targets = await ListBulkTargetsAsync(action, cancellationToken).ConfigureAwait(false);
         foreach (var download in targets)
         {
-            if (await DeleteWithFilesAsync(download, cancellationToken).ConfigureAwait(false))
+            if (await DeleteWithFilesAsync(download.Id, cancellationToken).ConfigureAwait(false))
             {
                 removed++;
             }
@@ -971,11 +973,6 @@ internal sealed class DownloadService(
 
     private async Task<bool> TryRemoveFromClientAsync(Download download, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrEmpty(download.ExternalId))
-        {
-            return true;
-        }
-
         var client = await downloadClientRepository.GetByIdAsync(download.DownloadClientId, cancellationToken)
             .ConfigureAwait(false);
         var integration = client is null
@@ -989,8 +986,10 @@ internal sealed class DownloadService(
 
         try
         {
-            return await integration.RemoveDownloadAsync(download.ExternalId, true, client.Settings, cancellationToken)
+            var removed = await integration
+                .RemoveDownloadAsync(download.ExternalId, true, client.Settings, cancellationToken)
                 .ConfigureAwait(false);
+            return removed || integration.ReportsMissingDownloads;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1009,15 +1008,38 @@ internal sealed class DownloadService(
         }
     }
 
-    private async Task<bool> DeleteWithFilesAsync(Download download, CancellationToken cancellationToken)
+    private Task<bool> DeleteWithFilesAsync(Guid id, CancellationToken cancellationToken)
     {
-        if (!await TryRemoveFromClientAsync(download, cancellationToken).ConfigureAwait(false))
-        {
-            return false;
-        }
+        return transactionManager.ExecuteWithTransactionAsync(
+            async ct =>
+            {
+                await downloadRepository.LockAsync(id, ct).ConfigureAwait(false);
+                var attempts = await downloadRepository.ListTransferAttemptsAsync(id, ct).ConfigureAwait(false);
+                var download = attempts.SingleOrDefault(attempt => attempt.Id == id);
+                if (download is null || download.ImportRecoveryState is not null)
+                {
+                    return false;
+                }
 
-        await downloadRepository.DeleteAsync(download.Id, null, cancellationToken).ConfigureAwait(false);
-        return true;
+                if (download.ClientRemovedAt is not null || string.IsNullOrWhiteSpace(download.ExternalId))
+                {
+                    return await downloadRepository.DeleteAsync(id, null, ct).ConfigureAwait(false);
+                }
+
+                if (attempts.Any(attempt => attempt.Id != id && NeedsTransfer(attempt)))
+                {
+                    return false;
+                }
+
+                if (!await TryRemoveFromClientAsync(download, ct).ConfigureAwait(false))
+                {
+                    return false;
+                }
+
+                await downloadRepository.DeleteAsync(id, null, ct).ConfigureAwait(false);
+                return true;
+            },
+            cancellationToken);
     }
 
     private List<DownloadQueueEntry> WithDownloadClientCapabilities(IEnumerable<DownloadQueueEntry> entries)
