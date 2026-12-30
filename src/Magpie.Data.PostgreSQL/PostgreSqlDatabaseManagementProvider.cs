@@ -36,8 +36,6 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
     private const string BackupExtension = ".dump";
     private const string MetadataExtension = ".json";
     private const string RestoreMarkerFileName = "restore-pending.json";
-    private const string RestoreDatabaseSuffix = "_restore";
-    private const string PreviousDatabaseSuffix = "_previous";
     private const string BackupIdFormat = "yyyyMMdd_HHmmss";
     private const string DumpTool = "pg_dump";
     private const string RestoreTool = "pg_restore";
@@ -189,16 +187,14 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
         }
 
         var database = GetDatabaseName();
-        var restoreDatabase = database + RestoreDatabaseSuffix;
-        var previousDatabase = database + PreviousDatabaseSuffix;
+        var (restoreDatabase, previousDatabase) = CreateRestoreDatabaseNames();
+        var ownsRestoreDatabase = false;
 
         logger.LogInformation("Applying restore of backup {BackupId}.", marker.BackupId);
         NpgsqlConnection.ClearAllPools();
 
         try
         {
-            await DropDatabaseAsync(restoreDatabase, cancellationToken).ConfigureAwait(false);
-            await DropDatabaseAsync(previousDatabase, cancellationToken).ConfigureAwait(false);
             var createSql = (string)(await ExecuteAsync(
                 MaintenanceDatabase,
                 CreateRestoreDatabaseSql,
@@ -208,6 +204,7 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
                 ],
                 cancellationToken).ConfigureAwait(false))[0][0];
             await ExecuteAsync(MaintenanceDatabase, createSql, [], cancellationToken).ConfigureAwait(false);
+            ownsRestoreDatabase = true;
             await RunToolAsync(
                 RestoreTool,
                 ["--no-owner", "--exit-on-error", $"--dbname={restoreDatabase}", path],
@@ -237,6 +234,7 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
                 """,
                 [new("database", database)],
                 cancellationToken).ConfigureAwait(false);
+            ownsRestoreDatabase = false;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -245,12 +243,25 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
                 "Restore of backup {BackupId} failed; the original database is unchanged.",
                 marker.BackupId);
             File.Delete(markerPath);
-            await DropDatabaseAsync(restoreDatabase, cancellationToken).ConfigureAwait(false);
             return false;
         }
+        finally
+        {
+            if (ownsRestoreDatabase)
+            {
+                await DropDatabaseAsync(restoreDatabase, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
 
-        File.Delete(markerPath);
-        await DropDatabaseAsync(previousDatabase, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            File.Delete(markerPath);
+        }
+        finally
+        {
+            await DropDatabaseAsync(previousDatabase, CancellationToken.None).ConfigureAwait(false);
+        }
+
         logger.LogInformation("Applied restore of backup {BackupId}.", marker.BackupId);
 
         return true;
@@ -347,6 +358,13 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
     public async Task OptimizeAsync(CancellationToken cancellationToken = default)
     {
         await ExecuteAsync(GetDatabaseName(), OptimizeSql, [], cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static (string Restore, string Previous) CreateRestoreDatabaseNames()
+    {
+        // Suffixing the live name can truncate both identifiers to the live database's name.
+        var attempt = Guid.NewGuid();
+        return ($"magpie_restore_{attempt:N}", $"magpie_previous_{attempt:N}");
     }
 
     private static bool TryParseBackupId(string backupId, out DateTime createdAt)
