@@ -39,7 +39,10 @@ vi.mock('@/hooks/useQualityTierLists', () => ({
     useQualityTierLists: (options: unknown) => mockUseQualityTierLists(options),
 }));
 
-const SCOPE_FILTER = 'ParentId null and ContentType = "kind-x" and Level = "kind-x-scene"';
+const SCOPE_FILTER = {
+    filter: 'ParentId null and ContentType = "kind-x" and Level = "kind-x-scene" and (Relationships !has (Kind = "director"))',
+    topLevelOnly: true,
+};
 
 function createWrapper(queryClient: QueryClient) {
     return function Wrapper({ children }: { children: ReactNode }) {
@@ -47,7 +50,7 @@ function createWrapper(queryClient: QueryClient) {
     };
 }
 
-function renderBulkActions(bulkFilter: string = SCOPE_FILTER) {
+function renderBulkActions(bulkFilter = SCOPE_FILTER) {
     const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } },
     });
@@ -197,7 +200,7 @@ describe('useLibraryBulkActions', () => {
             });
 
             expect(api.apiPatch).toHaveBeenCalledWith('/content/bulk', {
-                filter: SCOPE_FILTER,
+                ...SCOPE_FILTER,
                 patch: { monitoring: { value: 'Unmonitored' } },
             });
         });
@@ -211,7 +214,7 @@ describe('useLibraryBulkActions', () => {
             });
 
             expect(api.apiPatch).toHaveBeenCalledWith('/content/bulk', {
-                filter: SCOPE_FILTER,
+                ...SCOPE_FILTER,
                 patch: { tags: { add: ['Favorites'] } },
             });
         });
@@ -225,7 +228,7 @@ describe('useLibraryBulkActions', () => {
             });
 
             expect(api.apiPatch).toHaveBeenCalledWith('/content/bulk', {
-                filter: SCOPE_FILTER,
+                ...SCOPE_FILTER,
                 patch: { rootFolderId: { value: 'root-1' } },
             });
         });
@@ -239,7 +242,7 @@ describe('useLibraryBulkActions', () => {
             });
 
             expect(api.apiPatch).toHaveBeenCalledWith('/content/bulk', {
-                filter: SCOPE_FILTER,
+                ...SCOPE_FILTER,
                 patch: { qualityTierListId: { value: 'tier-1' } },
             });
         });
@@ -253,7 +256,7 @@ describe('useLibraryBulkActions', () => {
             });
 
             expect(api.apiPost).toHaveBeenCalledWith('/content/bulk/delete', {
-                filter: SCOPE_FILTER,
+                ...SCOPE_FILTER,
                 deleteFromLibrary: false,
             });
         });
@@ -268,7 +271,7 @@ describe('useLibraryBulkActions', () => {
             });
 
             expect(api.apiPost).toHaveBeenCalledWith('/content/bulk/delete', {
-                filter: SCOPE_FILTER,
+                ...SCOPE_FILTER,
                 deleteFromLibrary: true,
             });
         });
@@ -320,7 +323,7 @@ describe('useLibraryBulkActions', () => {
 
             await waitFor(() => {
                 expect(api.apiPost).toHaveBeenCalledWith('/content/bulk/delete-preview', {
-                    filter: SCOPE_FILTER,
+                    ...SCOPE_FILTER,
                     deleteFromLibrary: true,
                 });
             });

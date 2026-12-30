@@ -1731,6 +1731,7 @@ describe('LibraryPage', () => {
             expect(payload.ids).toBeUndefined();
             expect(payload.patch).toEqual({ monitoring: { value: 'Monitored' } });
             expect(payload.filter).toBe('ParentId null');
+            expect(payload.topLevelOnly).toBe(true);
         });
 
         it('refuses to widen the target set when a row is deselected inside a select-all', async () => {
@@ -1769,6 +1770,7 @@ describe('LibraryPage', () => {
             expect(payload.ids).toBeUndefined();
             expect(payload.patch).toEqual({ tags: { add: ['Favorites'] } });
             expect(payload.filter).toBe('ParentId null');
+            expect(payload.topLevelOnly).toBe(true);
         });
 
         it('shows the full cross-page count in the Assign Tags header', async () => {

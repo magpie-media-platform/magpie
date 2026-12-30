@@ -107,7 +107,7 @@ describe('useLibraryContent bulk filter', () => {
             }),
         );
 
-        expect(result.current.bulkFilter).toBe('ParentId null');
+        expect(result.current.bulkFilter).toEqual({ filter: 'ParentId null', topLevelOnly: true });
     });
 
     it('queries and selects matching items at every level when the all-levels scope is chosen', () => {
@@ -137,7 +137,7 @@ describe('useLibraryContent bulk filter', () => {
             },
             { enabled: true, keepPreviousData: true },
         );
-        expect(result.current.bulkFilter).toBe('(title contains "dark")');
+        expect(result.current.bulkFilter).toEqual({ filter: '(title contains "dark")' });
     });
 
     it('queries a top-level library route by content type instead of parent id', () => {
@@ -218,7 +218,10 @@ describe('useLibraryContent bulk filter', () => {
             }),
         );
 
-        expect(result.current.bulkFilter).toBe('ParentId null and ContentType = "kind-x" and Level = "kind-x-scene"');
+        expect(result.current.bulkFilter).toEqual({
+            filter: 'ParentId null and ContentType = "kind-x" and Level = "kind-x-scene"',
+            topLevelOnly: true,
+        });
     });
 
     it('appends the fulfillment status as a bare enum identifier', () => {
@@ -237,7 +240,10 @@ describe('useLibraryContent bulk filter', () => {
             }),
         );
 
-        expect(result.current.bulkFilter).toBe('ParentId null and ContentType = "tv" and (fulfillment = Missing)');
+        expect(result.current.bulkFilter).toEqual({
+            filter: 'ParentId null and ContentType = "tv" and (fulfillment = Missing)',
+            topLevelOnly: true,
+        });
         expect(mockUseContentList.mock.calls.at(-1)?.[0].fulfillment).toBeUndefined();
     });
 
@@ -257,9 +263,10 @@ describe('useLibraryContent bulk filter', () => {
             }),
         );
 
-        expect(result.current.bulkFilter).toBe(
-            'ParentId null and ContentType = "tv" and (Name contains "wire" or Monitoring = true)',
-        );
+        expect(result.current.bulkFilter).toEqual({
+            filter: 'ParentId null and ContentType = "tv" and (Name contains "wire" or Monitoring = true)',
+            topLevelOnly: true,
+        });
     });
 
     it('useLibraryContent_UsesCurrentFilterForBulkScope_WhenRequestFilterIsSettling', () => {
@@ -285,6 +292,9 @@ describe('useLibraryContent bulk filter', () => {
             expect.objectContaining({ filter: 'Name contains "older"' }),
             { enabled: true, keepPreviousData: true },
         );
-        expect(result.current.bulkFilter).toBe('ParentId null and ContentType = "tv" and (Name contains "latest")');
+        expect(result.current.bulkFilter).toEqual({
+            filter: 'ParentId null and ContentType = "tv" and (Name contains "latest")',
+            topLevelOnly: true,
+        });
     });
 });

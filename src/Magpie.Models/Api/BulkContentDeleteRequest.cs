@@ -18,6 +18,11 @@ public sealed record BulkContentDeleteRequest
     public string? Filter { get; init; }
 
     /// <summary>
+    /// Whether the filter selects only top-level items.
+    /// </summary>
+    public bool TopLevelOnly { get; init; }
+
+    /// <summary>
     /// Whether the delete also removes the files from disk.
     /// </summary>
     public bool DeleteFromLibrary { get; init; }

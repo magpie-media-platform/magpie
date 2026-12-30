@@ -16,16 +16,19 @@ import { useRootFolders } from '@/hooks/useRootFolders';
 import { useQualityTierLists } from '@/hooks/useQualityTierLists';
 import { useToggle } from '@/hooks/useToggle';
 import { getErrorMessage } from '@/lib/errors';
+import { type ContentQueryParams } from '@/types';
+
+type BulkFilter = Pick<ContentQueryParams, 'filter' | 'topLevelOnly'>;
 
 interface UseLibraryBulkActionsArgs {
     selection: BulkSelection;
-    bulkFilter: string;
+    bulkFilter: BulkFilter;
 }
 
 type BulkTargetResolution =
     | { kind: 'empty' }
     | { kind: 'unsupported' }
-    | { kind: 'target'; target: { ids?: string[]; filter?: string } };
+    | { kind: 'target'; target: { ids: string[] } | BulkFilter };
 
 const UNSUPPORTED_TARGET_TOAST = {
     title: 'Cannot apply to a partial select-all',
@@ -33,7 +36,7 @@ const UNSUPPORTED_TARGET_TOAST = {
     variant: 'error',
 } as const;
 
-function resolveBulkTarget(selection: BulkSelection, bulkFilter: string): BulkTargetResolution {
+function resolveBulkTarget(selection: BulkSelection, bulkFilter: BulkFilter): BulkTargetResolution {
     const resolved = selection.resolve();
 
     if (resolved.mode === 'ids') {
@@ -44,7 +47,7 @@ function resolveBulkTarget(selection: BulkSelection, bulkFilter: string): BulkTa
         return { kind: 'unsupported' };
     }
 
-    return { kind: 'target', target: { filter: bulkFilter } };
+    return { kind: 'target', target: bulkFilter };
 }
 
 export function useLibraryBulkActions({ selection, bulkFilter }: UseLibraryBulkActionsArgs) {
