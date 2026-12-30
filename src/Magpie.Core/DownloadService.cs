@@ -59,11 +59,14 @@ internal sealed class DownloadService(
         DownloadInfo info,
         DateTime stalledCutoff)
     {
-        return info.Status is DownloadStatus.Downloaded
+        return info.HeldByPolicy ||
+            info.Status is DownloadStatus.Downloaded
                 or DownloadStatus.Imported
                 or DownloadStatus.Failed
                 or DownloadStatus.Queued
                 or DownloadStatus.Paused ||
+            (candidate.Status == DownloadStatus.Stalled &&
+                info.Status is DownloadStatus.Downloading or DownloadStatus.Grabbed) ||
             ShouldApplyStalledStatusBeforeShortCutoff(candidate, info, stalledCutoff) ||
             HasProgressAnchorUpdate(candidate.Progress, candidate.LastProgressAt, info);
     }
@@ -81,6 +84,11 @@ internal sealed class DownloadService(
     private static bool IsCompleteStatus(DownloadStatus status)
     {
         return status is DownloadStatus.Downloaded or DownloadStatus.Imported;
+    }
+
+    private static bool IsTransferPending(DownloadStatus status)
+    {
+        return status != DownloadStatus.Downloaded && !DownloadStatuses.Finished.Contains(status);
     }
 
     private static decimal? RoundProgress(decimal? progress) =>
@@ -650,6 +658,12 @@ internal sealed class DownloadService(
             info,
             now);
 
+        var holdEnded = download.HeldByPolicy && !info.HeldByPolicy;
+        if (holdEnded && IsTransferPending(info.Status))
+        {
+            refreshed = refreshed with { LastProgressAt = now };
+        }
+
         var hasChanges = download.Status != refreshed.Status ||
             download.StatusReason != info.StatusReason ||
             download.OutputPath != info.OutputPath ||
@@ -704,14 +718,15 @@ internal sealed class DownloadService(
         Guid? userId,
         CancellationToken cancellationToken)
     {
-        if (download.HeldByPolicy == info.HeldByPolicy)
+        var heldByPolicy = info.HeldByPolicy || IsTransferPending(info.Status);
+        if (download.HeldByPolicy == heldByPolicy)
         {
             return;
         }
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
         await downloadRepository
-            .UpdateImportedHoldTrackingAsync(download.Id, info.HeldByPolicy, now, userId, cancellationToken)
+            .UpdateImportedHoldTrackingAsync(download.Id, heldByPolicy, now, userId, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -780,6 +795,7 @@ internal sealed class DownloadService(
             .MarkStuckAsync(
                 candidate.DownloadId,
                 candidate.Title,
+                candidate.Status,
                 candidate.InactivityAnchor,
                 threshold,
                 now,

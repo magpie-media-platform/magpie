@@ -55,6 +55,17 @@ internal sealed class QbittorrentClient(
         MaximumEntries = 64,
     });
 
+    private static TorrentInfo[] ParseTorrentList(string body)
+    {
+        var torrents = JsonSerializer.Deserialize<TorrentInfo[]>(body, JsonOptions);
+        if (torrents is null || Array.Exists(torrents, torrent => string.IsNullOrWhiteSpace(torrent?.Hash)))
+        {
+            throw new JsonException("qBittorrent returned an invalid torrent list.");
+        }
+
+        return torrents;
+    }
+
     private static bool IsJsonTotalFailure(string body)
     {
         try
@@ -265,13 +276,7 @@ internal sealed class QbittorrentClient(
         response.EnsureSuccessStatusCode();
 
         var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(body))
-        {
-            return [];
-        }
-
-        var parsed = JsonSerializer.Deserialize<TorrentInfo[]>(body, JsonOptions);
-        return parsed ?? [];
+        return ParseTorrentList(body);
     }
 
     public async Task<bool> DeleteAsync(
@@ -372,13 +377,7 @@ internal sealed class QbittorrentClient(
         response.EnsureSuccessStatusCode();
 
         var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(body))
-        {
-            return null;
-        }
-
-        var parsed = JsonSerializer.Deserialize<TorrentInfo[]>(body, JsonOptions) ?? [];
-        foreach (var torrent in parsed)
+        foreach (var torrent in ParseTorrentList(body))
         {
             if (string.Equals(torrent.Name, name, StringComparison.Ordinal))
             {

@@ -20,7 +20,8 @@ internal static class QbittorrentStateExtensions
                 DownloadStatus.Failed, "qBittorrent state: missingFiles (data files not found)"),
             "pausedUP" or "stoppedUP"
                 => new MappingResult(DownloadStatus.Downloaded, StatusReason: null, Paused: true),
-            "uploading" or "seeding" or "queuedUP" or "stalledUP" or "checkingUP" or "forcedUP"
+            "checkingUP" => new MappingResult(DownloadStatus.Downloaded, StatusReason: null, Checking: true),
+            "uploading" or "seeding" or "queuedUP" or "stalledUP" or "forcedUP"
                 => new MappingResult(DownloadStatus.Downloaded, StatusReason: null),
             "downloading" or "forcedDL" or "metaDL" or "forcedMetaDL"
                 => new MappingResult(DownloadStatus.Downloading, StatusReason: null),
@@ -29,7 +30,9 @@ internal static class QbittorrentStateExtensions
             "stalledDL" => new MappingResult(
                 DownloadStatus.Stalled,
                 "qBittorrent state: stalledDL (no connected seeds/peers)"),
-            "checkingDL" or "checkingResumeData" or "allocating" or "moving"
+            "checkingDL" or "checkingResumeData"
+                => new MappingResult(DownloadStatus.Downloading, StatusReason: null, Checking: true),
+            "allocating" or "moving"
                 => new MappingResult(DownloadStatus.Downloading, StatusReason: null),
             "unknown" => new MappingResult(DownloadStatus.Stalled, "qBittorrent state: unknown"),
             _ => new MappingResult(DownloadStatus.Grabbed, $"qBittorrent state: {state}")
@@ -43,6 +46,11 @@ internal static class QbittorrentStateExtensions
         long seedingTimeSeconds,
         long maxSeedingTime)
     {
+        if (mapping.Checking)
+        {
+            return true;
+        }
+
         if (mapping.Status is not DownloadStatus.Downloaded)
         {
             return false;

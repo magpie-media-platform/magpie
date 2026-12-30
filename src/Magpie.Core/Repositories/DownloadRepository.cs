@@ -2128,6 +2128,7 @@ internal sealed class DownloadRepository(
     public async Task<bool> MarkStuckAsync(
         Guid downloadId,
         string title,
+        DownloadStatus expectedStatus,
         DateTime inactivityAnchor,
         TimeSpan threshold,
         DateTime now,
@@ -2150,7 +2151,8 @@ internal sealed class DownloadRepository(
                         .FirstOrDefaultAsync(ct)
                         .ConfigureAwait(false);
                     var updated = await context.Downloads
-                        .Where(d => d.Id == downloadId &&
+                        .Where(d => d.Id == downloadId && d.Status == expectedStatus &&
+                            !d.HeldByPolicy && (d.LastProgressAt ?? d.CreatedAt) == inactivityAnchor &&
                             (d.Status == DownloadStatus.Downloading ||
                                 d.Status == DownloadStatus.Stalled ||
                                 d.Status == DownloadStatus.Grabbed))
@@ -2407,7 +2409,8 @@ internal sealed class DownloadRepository(
             var candidates = await (
                 from d in context.Downloads.AsNoTracking()
                 join c in context.DownloadClients.AsNoTracking() on d.DownloadClientId equals c.Id
-                where c.Status != IntegrationHealthStatus.Unhealthy &&
+                where !d.HeldByPolicy &&
+                    c.Status != IntegrationHealthStatus.Unhealthy &&
                     c.Status != IntegrationHealthStatus.Stale &&
                     (((d.Status == DownloadStatus.Downloading || d.Status == DownloadStatus.Grabbed) &&
                         (d.LastProgressAt ?? d.CreatedAt) < fetchingCutoff) ||

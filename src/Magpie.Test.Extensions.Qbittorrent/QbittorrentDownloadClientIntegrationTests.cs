@@ -958,6 +958,8 @@ public class QbittorrentDownloadClientIntegrationTests
 
     [TestCase("error", DownloadStatus.Failed, "qBittorrent state: error", false)]
     [TestCase("downloading", DownloadStatus.Downloading, null, false)]
+    [TestCase("checkingDL", DownloadStatus.Downloading, null, true)]
+    [TestCase("checkingResumeData", DownloadStatus.Downloading, null, true)]
     [TestCase("pausedDL", DownloadStatus.Paused, null, false)]
     [TestCase("queuedDL", DownloadStatus.Queued, null, false)]
     [TestCase(
@@ -1009,6 +1011,7 @@ public class QbittorrentDownloadClientIntegrationTests
 
     [TestCase("seeding", 0.0, 2.0, 0L, 120L, true)]
     [TestCase("seeding", 2.0, 2.0, 0L, 120L, false)]
+    [TestCase("checkingUP", 2.0, 2.0, 0L, 120L, true)]
     [TestCase("seeding", 0.0, 2.0, 7200L, 120L, false)]
     [TestCase("seeding", 0.0, -1.0, 0L, -1L, true)]
     [TestCase("seeding", 0.0, -2.0, 0L, -2L, true)]

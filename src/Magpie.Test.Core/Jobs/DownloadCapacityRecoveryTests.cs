@@ -1244,8 +1244,9 @@ public sealed class DownloadCapacityRecoveryTests
         var stuck = await _downloads.ListStuckCandidatesAsync(_time.GetUtcNow().UtcDateTime,
             _time.GetUtcNow().UtcDateTime).ConfigureAwait(false);
         var cleanup = await _downloads.ListCleanupCandidatesAsync().ConfigureAwait(false);
-        var markedStuck = await _downloads.MarkStuckAsync(_download.Id, "Film", _download.CreatedAt,
-            TimeSpan.FromMinutes(1), _time.GetUtcNow().UtcDateTime, null, null).ConfigureAwait(false);
+        var markedStuck = await _downloads.MarkStuckAsync(_download.Id, "Film", DownloadStatus.Importing,
+            _download.CreatedAt, TimeSpan.FromMinutes(1), _time.GetUtcNow().UtcDateTime, null, null)
+            .ConfigureAwait(false);
         var held = await _downloads.GetByIdAsync(_download.Id).ConfigureAwait(false);
 
         // Assert

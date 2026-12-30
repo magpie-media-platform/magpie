@@ -357,6 +357,7 @@ public interface IDownloadRepository :
     /// </summary>
     /// <param name="downloadId">The id of the download</param>
     /// <param name="title">The title of the download</param>
+    /// <param name="expectedStatus">The status that the download must still have</param>
     /// <param name="inactivityAnchor">The UTC time of the last activity</param>
     /// <param name="threshold">The time limit that the download passed</param>
     /// <param name="now">The UTC time to record</param>
@@ -366,6 +367,7 @@ public interface IDownloadRepository :
     Task<bool> MarkStuckAsync(
         Guid downloadId,
         string title,
+        DownloadStatus expectedStatus,
         DateTime inactivityAnchor,
         TimeSpan threshold,
         DateTime now,

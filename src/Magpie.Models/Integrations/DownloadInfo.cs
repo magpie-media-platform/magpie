@@ -32,7 +32,7 @@ public record DownloadInfo
     public decimal? ProgressPercent { get; set; }
 
     /// <summary>
-    /// Whether a client policy holds the download.
+    /// Whether the client holds the download, such as while it seeds or checks the files.
     /// </summary>
     public bool HeldByPolicy { get; set; }
 }

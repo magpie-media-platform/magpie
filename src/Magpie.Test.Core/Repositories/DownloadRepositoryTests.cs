@@ -3178,6 +3178,16 @@ public sealed class DownloadRepositoryTests
             Status = DownloadStatus.Downloading,
             LastProgressAt = now.AddMinutes(-5)
         };
+        var checking = new Download
+        {
+            DownloadClientId = _downloadClientId,
+            ExternalId = "checking",
+            Title = "Checking",
+            Status = DownloadStatus.Downloading,
+            HeldByPolicy = true,
+            LastProgressAt = now.AddHours(-1)
+        };
+        await _subject.CreateAsync(checking, _userId).ConfigureAwait(false);
         await _subject.CreateAsync(stuckDownloading, _userId).ConfigureAwait(false);
         await _subject.CreateAsync(stuckGrabbed, _userId).ConfigureAwait(false);
         await _subject.CreateAsync(stuckStalled, _userId).ConfigureAwait(false);
@@ -5200,8 +5210,44 @@ public sealed class DownloadRepositoryTests
         }
     }
 
-    [Test]
-    public async Task MarkStuckAsync_StoresFaulted_WhenTheDownloadMadeNoProgress()
+    [TestCase(DownloadStatus.Downloading, false, 60)]
+    [TestCase(DownloadStatus.Stalled, true, 60)]
+    [TestCase(DownloadStatus.Stalled, false, 1)]
+    public async Task MarkStuckAsync_SkipsAStaleCandidate_WhenARefreshChangedTheTransfer(
+        DownloadStatus status, bool held, int minutesSinceProgress)
+    {
+        // Arrange
+        var now = DateTime.UtcNow;
+        var download = new Download
+        {
+            DownloadClientId = _downloadClientId,
+            Title = "Transfer",
+            ExternalId = "transfer",
+            Status = status,
+            HeldByPolicy = held,
+            LastProgressAt = now.AddMinutes(-minutesSinceProgress)
+        };
+        _context.Downloads.Add(download);
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+
+        // Act
+        var transitioned = await _subject.MarkStuckAsync(download.Id, download.Title, DownloadStatus.Stalled,
+            now.AddHours(-1), TimeSpan.FromMinutes(5), now, _userId, correlationId: null).ConfigureAwait(false);
+
+        // Assert
+        var stored = await _context.Downloads.AsNoTracking().SingleAsync().ConfigureAwait(false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(transitioned, Is.False);
+            Assert.That(stored.Status, Is.EqualTo(status));
+            Assert.That(stored.FailureReason, Is.Null);
+            Assert.That(_publishedEvents, Is.Empty);
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task MarkStuckAsync_StoresFaulted_WhenTheDownloadMadeNoProgress(bool hasProgress)
     {
         // Arrange
         var now = DateTime.UtcNow;
@@ -5210,7 +5256,9 @@ public sealed class DownloadRepositoryTests
             DownloadClientId = _downloadClientId,
             Title = "Stuck",
             ExternalId = "stuck",
-            Status = DownloadStatus.Stalled
+            Status = DownloadStatus.Stalled,
+            CreatedAt = now.AddHours(-2),
+            LastProgressAt = hasProgress ? now.AddHours(-1) : null
         };
         _context.Downloads.Add(download);
         await _context.SaveChangesAsync().ConfigureAwait(false);
@@ -5219,7 +5267,8 @@ public sealed class DownloadRepositoryTests
         var transitioned = await _subject.MarkStuckAsync(
             download.Id,
             "Stuck",
-            now.AddHours(-1),
+            DownloadStatus.Stalled,
+            download.LastProgressAt ?? download.CreatedAt,
             TimeSpan.FromMinutes(20),
             now,
             _userId,

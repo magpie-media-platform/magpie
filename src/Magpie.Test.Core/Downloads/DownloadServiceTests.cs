@@ -2202,6 +2202,50 @@ public sealed class DownloadServiceTests
         Assert.That(_refreshedStatus, Is.EqualTo(DownloadStatus.Faulted));
     }
 
+    [TestCase(DownloadStatus.Downloading)]
+    [TestCase(DownloadStatus.Grabbed)]
+    public async Task TryApplyVerifiedClientStateAsync_AppliesTheStatus_WhenAStalledDownloadResumes(
+        DownloadStatus reported)
+    {
+        // Arrange
+        var candidate = _candidate with { Status = DownloadStatus.Stalled, Progress = 40m };
+        var info = new DownloadInfo { ExternalId = "external-download", Status = reported, ProgressPercent = 40m };
+
+        // Act
+        var applied = await _subject
+            .TryApplyVerifiedClientStateAsync(candidate, info, _now, _now, null, default)
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(applied, Is.True);
+            Assert.That(_refreshedStatus, Is.EqualTo(reported));
+        }
+    }
+
+    [Test]
+    public async Task TryApplyVerifiedClientStateAsync_AppliesTheStatus_WhenTheClientHoldsTheDownload()
+    {
+        // Arrange
+        var candidate = _candidate with { Status = DownloadStatus.Downloading, Progress = 100m };
+        var info = new DownloadInfo
+        {
+            ExternalId = "external-download",
+            Status = DownloadStatus.Downloading,
+            ProgressPercent = 100m,
+            HeldByPolicy = true
+        };
+
+        // Act
+        var applied = await _subject
+            .TryApplyVerifiedClientStateAsync(candidate, info, _now, _now, null, default)
+            .ConfigureAwait(false);
+
+        // Assert
+        Assert.That(applied, Is.True);
+    }
+
     [Test]
     public async Task TryApplyVerifiedClientStateAsync_ReturnsFalse_WhenRoundedStalledProgressIsUnchanged()
     {
