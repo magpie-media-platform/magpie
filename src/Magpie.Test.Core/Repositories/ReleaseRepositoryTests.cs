@@ -1199,6 +1199,154 @@ public sealed class ReleaseRepositoryTests
     }
 
     [Test]
+    public async Task CreateAsync_CreatesAnotherRelease_WhenTheIndexerReusesAGuidForAnotherTorrent()
+    {
+        // Arrange
+        var first = await _subject.CreateAsync(new Release
+        {
+            IndexerId = _indexerId,
+            Protocol = "torrent",
+            ExternalId = "reused-guid",
+            Title = "first",
+            InfoUrl = new Uri("https://tracker.test/first.torrent"),
+            IdentityKeys =
+            {
+                new ReleaseIdentityKey { Authority = "btih", Value = new string('a', 40) },
+                new ReleaseIdentityKey { Authority = "fallback", Value = "same" }
+            }
+        }, _userId).ConfigureAwait(false);
+        _context.ChangeTracker.Clear();
+
+        // Act
+        var second = await _subject.CreateAsync(new Release
+        {
+            IndexerId = _indexerId,
+            Protocol = "torrent",
+            ExternalId = "reused-guid",
+            Title = "second",
+            InfoUrl = new Uri("https://tracker.test/second.torrent"),
+            IdentityKeys =
+            {
+                new ReleaseIdentityKey { Authority = "btih", Value = new string('b', 40) },
+                new ReleaseIdentityKey { Authority = "fallback", Value = "same" }
+            }
+        }, _userId).ConfigureAwait(false);
+
+        // Assert
+        var original = await _subject.GetByIdAsync(first.Id).ConfigureAwait(false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second.Id, Is.Not.EqualTo(first.Id));
+            Assert.That(original!.Title, Is.EqualTo("first"));
+            Assert.That(original.InfoUrl, Is.EqualTo(new Uri("https://tracker.test/first.torrent")));
+            Assert.That(original.Sources.Single().InfoUrl, Is.EqualTo(original.InfoUrl));
+        }
+    }
+
+    [Test]
+    public async Task CreateAsync_UpdatesTheReleaseWithTheSameUrl_WhenAReusedGuidArrivesWithoutAHash()
+    {
+        // Arrange
+        await _subject.CreateAsync(new Release
+        {
+            IndexerId = _indexerId,
+            Protocol = "torrent",
+            ExternalId = "reused-guid",
+            Title = "first",
+            InfoUrl = new Uri("https://tracker.test/first.torrent"),
+            IdentityKeys =
+            {
+                new ReleaseIdentityKey { Authority = "btih", Value = new string('a', 40) },
+                new ReleaseIdentityKey { Authority = "fallback", Value = "same" }
+            }
+        }, _userId).ConfigureAwait(false);
+        var second = await _subject.CreateAsync(new Release
+        {
+            IndexerId = _indexerId,
+            Protocol = "torrent",
+            ExternalId = "reused-guid",
+            Title = "second",
+            InfoUrl = new Uri("https://tracker.test/second.torrent"),
+            IdentityKeys =
+            {
+                new ReleaseIdentityKey { Authority = "btih", Value = new string('b', 40) },
+                new ReleaseIdentityKey { Authority = "fallback", Value = "same" }
+            }
+        }, _userId).ConfigureAwait(false);
+        _context.ChangeTracker.Clear();
+
+        // Act
+        var rediscovered = await _subject.CreateAsync(new Release
+        {
+            IndexerId = _indexerId,
+            Protocol = "torrent",
+            ExternalId = "reused-guid",
+            Title = "second",
+            InfoUrl = new Uri("https://tracker.test/second.torrent"),
+            IdentityKeys = { new ReleaseIdentityKey { Authority = "fallback", Value = "same" } }
+        }, _userId).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rediscovered.Id, Is.EqualTo(second.Id));
+            Assert.That(await _context.Releases.CountAsync().ConfigureAwait(false), Is.EqualTo(2));
+        }
+    }
+
+    [Test]
+    public async Task ListByReleaseAsync_LeavesOutTheDownload_WhenItsReleaseReusedTheGuidOfAnotherTorrent()
+    {
+        // Arrange
+        var first = await _subject.CreateAsync(new Release
+        {
+            IndexerId = _indexerId,
+            Protocol = "torrent",
+            ExternalId = "reused-guid",
+            Title = "first",
+            InfoUrl = new Uri("https://tracker.test/first.torrent"),
+            IdentityKeys =
+            {
+                new ReleaseIdentityKey { Authority = "btih", Value = new string('a', 40) },
+                new ReleaseIdentityKey { Authority = "fallback", Value = "same" }
+            }
+        }, _userId).ConfigureAwait(false);
+        var second = await _subject.CreateAsync(new Release
+        {
+            IndexerId = _indexerId,
+            Protocol = "torrent",
+            ExternalId = "reused-guid",
+            Title = "second",
+            InfoUrl = new Uri("https://tracker.test/second.torrent"),
+            IdentityKeys =
+            {
+                new ReleaseIdentityKey { Authority = "btih", Value = new string('b', 40) },
+                new ReleaseIdentityKey { Authority = "fallback", Value = "same" }
+            }
+        }, _userId).ConfigureAwait(false);
+        var client = new DownloadClient { ProviderType = "torrent", Name = "Client" };
+        _context.DownloadClients.Add(client);
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+        _context.Downloads.Add(new Download
+        {
+            ReleaseId = first.Id,
+            DownloadClientId = client.Id,
+            ExternalId = "transfer",
+            Title = "first",
+            Status = DownloadStatus.Failed,
+            ReleaseIdentityKeys = { new ReleaseIdentityKey { Authority = "btih", Value = new string('a', 40) } }
+        });
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+        _context.ChangeTracker.Clear();
+
+        // Act
+        var downloads = await _downloads.ListByReleaseAsync([second]).ConfigureAwait(false);
+
+        // Assert
+        Assert.That(downloads, Is.Empty);
+    }
+
+    [Test]
     public async Task CreateAsync_ReusesTheRelease_WhenItsProviderIdentityAlreadyExists()
     {
         // Arrange

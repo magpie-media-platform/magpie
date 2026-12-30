@@ -10,6 +10,7 @@ using Magpie.Abstractions.Repositories;
 using Magpie.Abstractions.Security;
 using Magpie.Core.Events;
 using Magpie.Core.Observability;
+using Magpie.Core.Releases;
 using Magpie.Data;
 using Magpie.Models;
 using Magpie.Models.Arguments;
@@ -1208,7 +1209,8 @@ internal sealed class DownloadRepository(
             var values = keySet.Select(k => k.Value).Distinct().ToList();
             var downloads = await context.Downloads
                 .AsNoTracking()
-                .Include(download => download.Release)
+                .AsSplitQuery()
+                .Include(download => download.Release).ThenInclude(release => release!.IdentityKeys)
                 .Include(download => download.ReleaseIdentityKeys)
                 .Include(download => download.Scope)
                 .Where(download =>
@@ -1230,9 +1232,7 @@ internal sealed class DownloadRepository(
             [
                 .. downloads.Where(download =>
                     (download.ReleaseId is { } releaseId && releaseIds.Contains(releaseId)) ||
-                    (download.Release is { IndexerId: { } indexerId, ExternalId: { } externalId } &&
-                        sourceSet.Contains((indexerId, externalId))) ||
-                    download.ReleaseIdentityKeys.Any(identity => keySet.Contains((identity.Authority, identity.Value))))
+                    releases.Any(release => download.IsDownloadOf(release)))
             ];
         }
         catch (Exception ex)

@@ -59,66 +59,6 @@ internal sealed class ReleaseService(
 
     private const int PageSize = 200;
 
-    private static bool RefersToSameRelease(Release left, Release right)
-    {
-        var leftKeys = NormalizedIdentityKeys(left);
-        var rightKeys = NormalizedIdentityKeys(right);
-        var leftImmutableKeys = ImmutableIdentityKeys(leftKeys);
-        var rightImmutableKeys = ImmutableIdentityKeys(rightKeys);
-        if (leftImmutableKeys.Count > 0 && rightImmutableKeys.Count > 0)
-        {
-            return leftImmutableKeys.Overlaps(rightImmutableKeys);
-        }
-
-        return leftKeys.Overlaps(rightKeys) || SourceIdentities(left).Overlaps(SourceIdentities(right));
-    }
-
-    private static HashSet<(string Authority, string Value)> NormalizedIdentityKeys(Release release) =>
-        release.IdentityKeys
-            .Where(key => !string.IsNullOrWhiteSpace(key.Authority) && !string.IsNullOrWhiteSpace(key.Value))
-            .Select(key => (
-                key.Authority.Trim().ToLowerInvariant(),
-                key.Value.Trim().ToLowerInvariant()))
-            .ToHashSet();
-
-    private static HashSet<(string Authority, string Value)> ImmutableIdentityKeys(
-        HashSet<(string Authority, string Value)> keys) =>
-        keys.Where(key => key.Authority != "fallback" &&
-            !key.Authority.StartsWith("indexer:", StringComparison.Ordinal)).ToHashSet();
-
-    private static HashSet<(Guid IndexerId, string? ExternalId, Uri? InfoUrl)> SourceIdentities(Release release)
-    {
-        var identities = new HashSet<(Guid IndexerId, string? ExternalId, Uri? InfoUrl)>();
-        foreach (var source in release.Sources)
-        {
-            AddSourceIdentity(identities, source.IndexerId, source.ExternalId, source.InfoUrl);
-        }
-
-        AddSourceIdentity(identities, release.IndexerId, release.ExternalId, release.InfoUrl);
-        return identities;
-    }
-
-    private static void AddSourceIdentity(
-        HashSet<(Guid IndexerId, string? ExternalId, Uri? InfoUrl)> identities,
-        Guid? indexerId,
-        string? externalId,
-        Uri? infoUrl)
-    {
-        if (indexerId is not { } value)
-        {
-            return;
-        }
-
-        if (!string.IsNullOrWhiteSpace(externalId))
-        {
-            identities.Add((value, externalId, null));
-        }
-        else if (infoUrl is not null)
-        {
-            identities.Add((value, null, infoUrl));
-        }
-    }
-
     private static void AddDownloadScope(Download download, IReadOnlyList<Guid> scopeNodeIds)
     {
         foreach (var contentHierarchyItemId in scopeNodeIds.Distinct())
@@ -276,7 +216,7 @@ internal sealed class ReleaseService(
             EnsureViewSource(release);
             var matchingGroupIndexes = Enumerable.Range(0, groups.Count)
                 .Where(index => groups[index].Observations.Any(existing =>
-                    RefersToSameRelease(existing, release)))
+                    existing.IsSameReleaseAs(release)))
                 .ToArray();
             if (matchingGroupIndexes.Length == 0)
             {
@@ -333,6 +273,19 @@ internal sealed class ReleaseService(
             CreatedAt = release.CreatedAt,
             ObservedAt = release.ObservedAt,
         });
+    }
+
+    private List<(Release Release, ReleaseSource? Source, List<DownloadClient> Clients)> EligibleSources(
+        IReadOnlyList<(Release Release, ReleaseSource? Source)> sources,
+        IReadOnlyList<DownloadClient> enabledClients)
+    {
+        return sources
+            .Select(source => (source.Release, source.Source, Clients: enabledClients.Where(client =>
+                downloadClientIntegrations.LastOrDefault(candidate => candidate.ProviderType == client.ProviderType)
+                    ?.SupportedProtocols.Contains(source.Release.Protocol, StringComparer.OrdinalIgnoreCase) == true)
+                .ToList()))
+            .Where(attempt => attempt.Clients.Count > 0)
+            .ToList();
     }
 
     private async Task<(Release Release, bool Created)> UpsertAsync(
@@ -422,10 +375,6 @@ internal sealed class ReleaseService(
             }
         }
 
-        var downloadsByIndexerExternalId = ReleaseBlockList.BuildDownloadsByIndexerExternalId(
-            releases,
-            downloadsByReleaseId);
-
         var evaluationContext = await releaseEvaluationService
             .CreateEvaluationContextAsync(contentHierarchyItemId, cancellationToken)
             .ConfigureAwait(false);
@@ -490,7 +439,6 @@ internal sealed class ReleaseService(
 
             var (acquisitionStatus, failureReason) = ReleaseBlockList.ResolveAcquisition(
                 logicalDownloadsByReleaseId,
-                downloadsByIndexerExternalId,
                 release);
             var decision = ResolveDecision(group, logicalDownloadsByReleaseId, grabCandidate is not null, selection);
 
@@ -704,7 +652,17 @@ internal sealed class ReleaseService(
             var item = await contentHierarchyItemRepository
                 .GetByIdAsync(contentHierarchyItemId, cancellationToken)
                 .ConfigureAwait(false);
-            if (item is not null && item.EffectiveQualityTierListId is null)
+            if (item is null)
+            {
+                logger.LogInformation(
+                    "Skipped release {ReleaseId} because target {ContentHierarchyItemId} was deleted",
+                    release.Id,
+                    contentHierarchyItemId);
+                progress?.Report(1, "The acquisition stopped because the content item no longer exists.");
+                return null;
+            }
+
+            if (item.EffectiveQualityTierListId is null)
             {
                 throw new MagpieException(
                     await MissingQualityTierListMessageAsync(item, cancellationToken).ConfigureAwait(false));
@@ -741,13 +699,7 @@ internal sealed class ReleaseService(
             return null;
         }
 
-        var eligible = sourceCandidates
-            .Select(source => (source.Release, source.Source, Clients: enabledClients.Where(client =>
-                downloadClientIntegrations.LastOrDefault(candidate => candidate.ProviderType == client.ProviderType)
-                    ?.SupportedProtocols.Contains(source.Release.Protocol, StringComparer.OrdinalIgnoreCase) == true)
-                .ToList()))
-            .Where(attempt => attempt.Clients.Count > 0)
-            .ToList();
+        var eligible = EligibleSources(sourceCandidates, enabledClients);
 
         if (eligible.Count == 0)
         {
@@ -1038,7 +990,6 @@ internal sealed class ReleaseService(
         }
 
         if (grabTargetContentHierarchyItemId is { } target)
-
         {
             return [target];
         }
@@ -1380,13 +1331,14 @@ internal sealed class ReleaseService(
             logger.LogInformation(
                 "Content {ContentItemId} has no acceptable release among {ReleaseCount} evaluated with " +
                 "tier list {QualityTierListId}: {NotAcceptable} tier mismatches, {NotAnUpgrade} non-upgrades, " +
-                "{Failed} failed",
+                "{Failed} failed, {NotGrabbable} without a usable source or download client",
                 candidate.ContentItemId,
                 releases.Count,
                 qualityTierListId,
                 scored.NotAcceptable,
                 scored.NotAnUpgrade,
-                scored.Failed);
+                scored.Failed,
+                scored.NotGrabbable);
             if (writeAudit)
             {
                 await TryWriteAuditAsync(
@@ -1395,7 +1347,8 @@ internal sealed class ReleaseService(
                     entityId: candidate.ContentItemId.ToString(),
                     detail: $"No acceptable release among {releases.Count} evaluated " +
                         $"(not-acceptable: {scored.NotAcceptable}, " +
-                        $"not-an-upgrade: {scored.NotAnUpgrade}, failed-blocked: {scored.Failed}).",
+                        $"not-an-upgrade: {scored.NotAnUpgrade}, failed-blocked: {scored.Failed}, " +
+                        $"no-source-or-client: {scored.NotGrabbable}).",
                     userId,
                     correlationId,
                     cancellationToken).ConfigureAwait(false);
@@ -1687,9 +1640,12 @@ internal sealed class ReleaseService(
         var blockedReleaseIds = ReleaseBlockList.Blocked(acquisitionStatuses);
         var disabledConnectionIds = await ListDisabledConnectionIdsAsync(releases, cancellationToken)
             .ConfigureAwait(false);
+        var enabledClients = FilterEligibleClients(
+            await downloadClientRepository.ListAllAsync(cancellationToken).ConfigureAwait(false));
         var skippedFailed = 0;
         var skippedNotAcceptable = 0;
         var skippedNotAnUpgrade = 0;
+        var skippedNotGrabbable = 0;
 
         var scored = new List<(Release Release, ReleaseAssessment Result)>();
         var skipReasons = new Dictionary<Guid, string>();
@@ -1735,16 +1691,33 @@ internal sealed class ReleaseService(
                 continue;
             }
 
-            if (ReleaseSourceCandidates(release, disabledConnectionIds).Count == 0)
+            var sources = ReleaseSourceCandidates(release, disabledConnectionIds);
+            if (sources.Count == 0)
             {
+                skippedNotGrabbable++;
                 skipReasons[release.Id] = "found only by disabled indexer connections";
+                continue;
+            }
+
+            if (EligibleSources(sources, enabledClients).Count == 0)
+            {
+                skippedNotGrabbable++;
+                skipReasons[release.Id] = enabledClients.Count == 0
+                    ? "no download client is available"
+                    : "no available download client supports its protocol";
                 continue;
             }
 
             scored.Add((release, assessment));
         }
 
-        return new AcceptableReleaseSet(scored, skipReasons, skippedFailed, skippedNotAcceptable, skippedNotAnUpgrade);
+        return new AcceptableReleaseSet(
+            scored,
+            skipReasons,
+            skippedFailed,
+            skippedNotAcceptable,
+            skippedNotAnUpgrade,
+            skippedNotGrabbable);
     }
 
     private async Task TryWriteAuditAsync(
@@ -1812,5 +1785,6 @@ internal sealed class ReleaseService(
         IReadOnlyDictionary<Guid, string> SkipReasons,
         int Failed,
         int NotAcceptable,
-        int NotAnUpgrade);
+        int NotAnUpgrade,
+        int NotGrabbable);
 }

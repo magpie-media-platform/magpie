@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 
+using Magpie.Models.Data;
+
 namespace Magpie.Models.Releases;
 
 /// <summary>
@@ -11,6 +13,11 @@ public sealed record ReleaseQueryExecution
     /// The assessed releases that the run collected.
     /// </summary>
     public required IReadOnlyList<EvaluatedRelease> Results { get; init; }
+
+    /// <summary>
+    /// The releases that a partial automatic search found not to match.
+    /// </summary>
+    public IReadOnlyList<Release> RejectedReleases { get; init; } = [];
 
     /// <summary>
     /// The phases of the plan with the releases and the connection outcomes of each one.

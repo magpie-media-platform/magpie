@@ -101,6 +101,10 @@ public sealed class ReleaseServiceTests
     [SetUp]
     public void SetUp()
     {
+        var integration = new Mock<IDownloadClientIntegration>();
+        integration.SetupGet(i => i.ProviderType).Returns("downloadclient-a");
+        integration.SetupGet(i => i.SupportedProtocols).Returns(["torrent"]);
+
         {
             _acquisitionReleaseId = new("5e1ea5e0-0000-0000-0000-000000000001");
             _acquisitionLeafId = new("1eaf0000-0000-0000-0000-000000000001");
@@ -285,10 +289,6 @@ public sealed class ReleaseServiceTests
                     It.IsAny<IReadOnlyCollection<Release>>(),
                     It.IsAny<CancellationToken>()))
                 .ReturnsAsync([]);
-
-            var integration = new Mock<IDownloadClientIntegration>();
-            integration.SetupGet(i => i.ProviderType).Returns("downloadclient-a");
-            integration.SetupGet(i => i.SupportedProtocols).Returns(["torrent"]);
 
             _acquisitionDownloadClients = new Mock<IDownloadClientRepository> { CallBase = true };
             _acquisitionDownloadClients
@@ -734,8 +734,8 @@ public sealed class ReleaseServiceTests
                 new ReleaseBlockList(_packSelectionDownloadRepository.Object),
                 new DownloadClientBalancer(),
                 Mock.Of<ISettingsRepository>(),
-                Mock.Of<IDownloadClientRepository>(),
-                [],
+                _acquisitionDownloadClients.Object,
+                [integration.Object],
                 Mock.Of<IDownloadService>(),
                 Mock.Of<IRootFolderService>(),
                 Mock.Of<IFileSystem>(),
@@ -1104,8 +1104,8 @@ public sealed class ReleaseServiceTests
                 new ReleaseBlockList(_selectionDownloadRepository.Object),
                 new DownloadClientBalancer(),
                 _selectionSettings.Object,
-                Mock.Of<IDownloadClientRepository>(),
-                [],
+                _acquisitionDownloadClients.Object,
+                [integration.Object],
                 Mock.Of<IDownloadService>(),
                 Mock.Of<IRootFolderService>(),
                 Mock.Of<IFileSystem>(),
@@ -1242,8 +1242,8 @@ public sealed class ReleaseServiceTests
                 new ReleaseBlockList(_viewDownloadRepository.Object),
                 new DownloadClientBalancer(),
                 Mock.Of<ISettingsRepository>(),
-                Mock.Of<IDownloadClientRepository>(),
-                [],
+                _acquisitionDownloadClients.Object,
+                [integration.Object],
                 Mock.Of<IDownloadService>(),
                 Mock.Of<IRootFolderService>(),
                 Mock.Of<IFileSystem>(),
@@ -1345,6 +1345,38 @@ public sealed class ReleaseServiceTests
                     It.IsAny<CancellationToken>()),
                 Times.Never);
         }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task AcquireAsync_SkipsDispatch_WhenTheOnlyQueuedTargetWasDeleted(bool interactive)
+    {
+        // Arrange
+        _acquisitionReleaseScopes.Setup(repository => repository.QueryAsync(
+                It.IsAny<ReleaseScopeQuery>(), It.IsAny<PagingParameter>(),
+                It.IsAny<SortParameter?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedList<ReleaseScope>());
+        _acquisitionHierarchyItems.Setup(repository =>
+                repository.GetByIdAsync(_acquisitionLeafId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ContentHierarchyItem?)null);
+        _acquisitionDownloadService.Setup(service => service.GrabAsync(
+                It.IsAny<Release>(), It.IsAny<DownloadClient>(), It.IsAny<IReadOnlyDictionary<string, string>>(),
+                It.IsAny<ReleaseGrabContext?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(GrabResult.FromSuccess(new DownloadInfo
+            {
+                ExternalId = "orphan", Status = DownloadStatus.Downloading
+            }));
+
+        // Act
+        var result = await _acquisitionSubject.AcquireAsync(
+            _acquisitionReleaseId, null, interactive: interactive, grabTargetContentHierarchyItemId: _acquisitionLeafId)
+            .ConfigureAwait(false);
+
+        // Assert
+        Assert.That(result, Is.Null);
+        _acquisitionDownloadService.VerifyNoOtherCalls();
+        _acquisitionDownloadRepository.Verify(repository => repository.CreateAsync(
+            It.IsAny<Download>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Test]
@@ -3092,6 +3124,100 @@ public sealed class ReleaseServiceTests
         Assert.That(selected, Is.Null);
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task SelectBestReleaseAsync_UsesASupportedSourceBeforeApplyingSpread_WhenBetterTierIsUsenet(
+        bool hasTorrentSource)
+    {
+        // Arrange
+        var preferred = new Release
+        {
+            Id = Guid.NewGuid(), Protocol = "usenet", Title = "Dune.2021.1080p.BluRay.x264-GRP"
+        };
+        preferred.Sources.Add(new ReleaseSource
+        {
+            Key = "nzb", Protocol = preferred.Protocol, Title = preferred.Title
+        });
+        if (hasTorrentSource)
+        {
+            preferred.Sources.Add(new ReleaseSource
+            {
+                Key = "torrent", Protocol = "TORRENT", Title = preferred.Title
+            });
+        }
+
+        var fallback = new Release
+        {
+            Id = Guid.NewGuid(), Protocol = "torrent", Title = "Dune.2021.720p.BluRay.x264-GRP"
+        };
+        _selectionReleaseRepository.Setup(repository => repository.QueryAsync(
+                It.IsAny<ReleaseQuery>(), It.IsAny<PagingParameter>(),
+                It.IsAny<SortParameter?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedList<Release> { Items = [preferred, fallback], TotalItems = 2 });
+        _selectionSettings.Setup(repository => repository.GetByIdAsync(
+                new SettingsGroupLookupKey(null, "monitoring"), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SettingsGroup
+            {
+                Name = "monitoring", Settings = { new Setting { Key = "max-spread", Value = "1" } }
+            });
+
+        // Act
+        var best = await _selectionSubject.SelectBestReleaseAsync(_selectionCandidate.Id).ConfigureAwait(false);
+        var shotgun = await _selectionSubject.SelectAcceptableReleasesAsync(_selectionCandidate.Id)
+            .ConfigureAwait(false);
+
+        // Assert
+        var expected = hasTorrentSource ? preferred.Id : fallback.Id;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(best?.Id, Is.EqualTo(expected));
+            Assert.That(shotgun.Select(release => release.Id), Is.EqualTo([expected]));
+        }
+    }
+
+    [Test]
+    public async Task SelectBestReleaseAsync_SkipsTheRelease_WhenNoDownloadClientIsAvailable()
+    {
+        // Arrange
+        var release = new Release
+        {
+            Id = Guid.NewGuid(), Protocol = "torrent", Title = "Dune.2021.1080p.BluRay.x264-GRP"
+        };
+        _selectionReleaseRepository.Setup(repository => repository.QueryAsync(
+                It.IsAny<ReleaseQuery>(), It.IsAny<PagingParameter>(),
+                It.IsAny<SortParameter?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedList<Release> { Items = [release], TotalItems = 1 });
+        _acquisitionDownloadClients.Setup(repository => repository.ListAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new DownloadClient { Name = "Disabled", ProviderType = "downloadclient-a", Enabled = false },
+                new DownloadClient { Name = "Missing plugin", ProviderType = "unknown", Enabled = true },
+                new DownloadClient
+                {
+                    Name = "Unhealthy", ProviderType = "downloadclient-a", Enabled = true,
+                    Status = IntegrationHealthStatus.Unhealthy
+                }
+            ]);
+
+        // Act
+        var best = await _selectionSubject.SelectBestReleaseAsync(_selectionCandidate.Id).ConfigureAwait(false);
+        var shotgun = await _selectionSubject.SelectAcceptableReleasesAsync(_selectionCandidate.Id)
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(best, Is.Null);
+            Assert.That(shotgun, Is.Empty);
+            _selectionAuditRecords.Verify(
+                repository => repository.CreateAsync(
+                    It.Is<AuditRecord>(record =>
+                        record.Operation == "GrabSkipped" && record.Detail!.Contains("no-source-or-client: 1")),
+                    It.IsAny<CancellationToken>()),
+                Times.AtLeastOnce);
+        }
+    }
+
     [Test]
     public async Task SelectBestReleaseAsync_SelectsTheBetterTier_WhenTwoReleasesAreAcceptable()
     {
@@ -4628,12 +4754,25 @@ public sealed class ReleaseServiceTests
                 It.IsAny<SortParameter?>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(new PagedList<Release> { Items = [first, second], TotalItems = 2 });
+        var failed = new Download
+        {
+            ReleaseId = first.Id, ExternalId = "old", Title = first.Title, Status = DownloadStatus.Failed
+        };
+        _viewDownloadRepository.Setup(repository => repository.QueryAsync(
+                It.IsAny<DownloadQuery>(), It.IsAny<PagingParameter>(), It.IsAny<SortParameter?>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedList<Download> { Items = [failed], TotalItems = 1 });
 
         // Act
         var result = await _viewSubject.GetReleaseViewAsync(_viewHierarchyId).ConfigureAwait(false);
 
         // Assert
-        Assert.That(result, Has.Count.EqualTo(2));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Has.Count.EqualTo(2));
+            Assert.That(result!.Single(row => row.Id == first.Id).AcquisitionStatus, Is.EqualTo(DownloadStatus.Failed));
+            Assert.That(result!.Single(row => row.Id == second.Id).AcquisitionStatus, Is.Null);
+        }
     }
 
     [Test]

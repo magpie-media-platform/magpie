@@ -66,12 +66,6 @@ internal sealed class ReleaseSearchQueryExecutor(
         Unchanged,
     }
 
-    private static HashSet<(string Authority, string Value)> GetNormalizedIdentityKeys(Release release) =>
-        release.IdentityKeys
-            .Where(key => !string.IsNullOrWhiteSpace(key.Authority) && !string.IsNullOrWhiteSpace(key.Value))
-            .Select(key => (key.Authority.Trim().ToLowerInvariant(), key.Value.Trim().ToLowerInvariant()))
-            .ToHashSet();
-
     private static string StableKey(Release release)
     {
         var identity = release.IdentityKeys
@@ -83,68 +77,9 @@ internal sealed class ReleaseSearchQueryExecutor(
         return identity ?? $"{release.IndexerId:D}:{release.ExternalId}:{release.Title}";
     }
 
-    private static bool RefersToSameRelease(Release left, Release right)
-    {
-        var leftKeys = GetNormalizedIdentityKeys(left);
-        var rightKeys = GetNormalizedIdentityKeys(right);
-        var leftImmutableKeys = ImmutableIdentityKeys(leftKeys);
-        var rightImmutableKeys = ImmutableIdentityKeys(rightKeys);
-        if (leftImmutableKeys.Count > 0 && rightImmutableKeys.Count > 0)
-        {
-            return leftImmutableKeys.Overlaps(rightImmutableKeys);
-        }
-
-        return leftKeys.Overlaps(rightKeys) || SourceIdentities(left).Overlaps(SourceIdentities(right));
-    }
-
-    private static bool HasConflictingImmutableIdentity(Release left, Release right)
-    {
-        var leftKeys = ImmutableIdentityKeys(GetNormalizedIdentityKeys(left));
-        var rightKeys = ImmutableIdentityKeys(GetNormalizedIdentityKeys(right));
-        return leftKeys.Count > 0 && rightKeys.Count > 0 && !leftKeys.Overlaps(rightKeys);
-    }
-
-    private static HashSet<(string Authority, string Value)> ImmutableIdentityKeys(
-        HashSet<(string Authority, string Value)> keys) =>
-        keys.Where(key => key.Authority != "fallback" &&
-            !key.Authority.StartsWith("indexer:", StringComparison.Ordinal)).ToHashSet();
-
-    private static HashSet<(Guid IndexerId, string? ExternalId, Uri? InfoUrl)> SourceIdentities(Release release)
-    {
-        var identities = new HashSet<(Guid IndexerId, string? ExternalId, Uri? InfoUrl)>();
-        foreach (var source in release.Sources)
-        {
-            AddSourceIdentity(identities, source.IndexerId, source.ExternalId, source.InfoUrl);
-        }
-
-        AddSourceIdentity(identities, release.IndexerId, release.ExternalId, release.InfoUrl);
-        return identities;
-    }
-
-    private static void AddSourceIdentity(
-        HashSet<(Guid IndexerId, string? ExternalId, Uri? InfoUrl)> identities,
-        Guid? indexerId,
-        string? externalId,
-        Uri? infoUrl)
-    {
-        if (indexerId is not { } value)
-        {
-            return;
-        }
-
-        if (!string.IsNullOrWhiteSpace(externalId))
-        {
-            identities.Add((value, externalId, null));
-        }
-        else if (infoUrl is not null)
-        {
-            identities.Add((value, null, infoUrl));
-        }
-    }
-
     private static string BuildCandidateKey(Release release)
     {
-        var identity = GetNormalizedIdentityKeys(release)
+        var identity = release.IdentityKeys.Normalize()
             .OrderBy(key => key.Authority, StringComparer.Ordinal)
             .ThenBy(key => key.Value, StringComparer.Ordinal)
             .FirstOrDefault();
@@ -572,6 +507,10 @@ internal sealed class ReleaseSearchQueryExecutor(
         return new ReleaseQueryExecution
         {
             Results = accepted,
+            RejectedReleases = automatic && partial
+                ? [.. combined.Where(result => result.Assessment.MatchResult == ReleaseMatchResult.NoMatch)
+                    .Select(result => result.Release)]
+                : [],
             ExecutedRoutes = branches.SelectMany(branch => branch.ExecutedRoutes).ToArray(),
             ConnectionsAttempted = attempted,
             ConnectionsSucceeded = succeeded,
@@ -653,7 +592,7 @@ internal sealed class ReleaseSearchQueryExecutor(
                 foreach (var observation in routeObservations)
                 {
                     var existingIndex = results.FindIndex(existing =>
-                        RefersToSameRelease(existing.Release, observation.Release));
+                        existing.Release.IsSameReleaseAs(observation.Release));
                     if (existingIndex >= 0)
                     {
                         var existing = results[existingIndex];
@@ -758,7 +697,7 @@ internal sealed class ReleaseSearchQueryExecutor(
                     foreach (var observation in observations)
                     {
                         var existingIndex = results.FindIndex(existing =>
-                            RefersToSameRelease(existing.Release, observation.Release));
+                            existing.Release.IsSameReleaseAs(observation.Release));
                         if (existingIndex >= 0)
                         {
                             var existing = results[existingIndex];
@@ -1014,7 +953,7 @@ internal sealed class ReleaseSearchQueryExecutor(
                 return new EvaluatedRelease(
                     observation.Release,
                     observation.ReleaseFacts,
-                    new ReleaseAssessment { MatchResult = ReleaseMatchResult.NoMatch },
+                    new ReleaseAssessment { MatchResult = ReleaseMatchResult.Indeterminate },
                     observation.PlanNodeIds);
             }
         }
@@ -1046,7 +985,7 @@ internal sealed class ReleaseSearchQueryExecutor(
         {
             var matchingIndexes = result
                 .Select((existing, index) => (existing, index))
-                .Where(pair => RefersToSameRelease(pair.existing, candidate))
+                .Where(pair => pair.existing.IsSameReleaseAs(candidate))
                 .Select(pair => pair.index)
                 .ToList();
             if (matchingIndexes.Count == 0)
@@ -1063,7 +1002,7 @@ internal sealed class ReleaseSearchQueryExecutor(
                 matchingIndexes = result
                     .Select((existing, index) => (existing, index))
                     .Where(pair => pair.index != primaryIndex &&
-                        RefersToSameRelease(primary, pair.existing))
+                        primary.IsSameReleaseAs(pair.existing))
                     .Select(pair => pair.index)
                     .ToList();
                 if (matchingIndexes.Count == 0)
@@ -1090,7 +1029,7 @@ internal sealed class ReleaseSearchQueryExecutor(
     {
         var matchingIndexes = observations
             .Select((existing, index) => (existing, index))
-            .Where(pair => RefersToSameRelease(pair.existing.Release, release))
+            .Where(pair => pair.existing.Release.IsSameReleaseAs(release))
             .Select(pair => pair.index)
             .ToList();
         if (matchingIndexes.Count == 0)
@@ -1113,7 +1052,7 @@ internal sealed class ReleaseSearchQueryExecutor(
             matchingIndexes = observations
                 .Select((existing, index) => (existing, index))
                 .Where(pair => pair.index != primaryIndex &&
-                    RefersToSameRelease(primary.Release, pair.existing.Release))
+                    primary.Release.IsSameReleaseAs(pair.existing.Release))
                 .Select(pair => pair.index)
                 .ToList();
             if (matchingIndexes.Count == 0)
@@ -1147,7 +1086,7 @@ internal sealed class ReleaseSearchQueryExecutor(
     {
         var matchingIndexes = target
             .Select((existing, index) => (existing, index))
-            .Where(pair => RefersToSameRelease(pair.existing.Release, candidate.Release))
+            .Where(pair => pair.existing.Release.IsSameReleaseAs(candidate.Release))
             .Select(pair => pair.index)
             .ToList();
         if (matchingIndexes.Count == 0)
@@ -1179,7 +1118,7 @@ internal sealed class ReleaseSearchQueryExecutor(
             matchingIndexes = target
                 .Select((existing, index) => (existing, index))
                 .Where(pair => pair.index != primaryIndex &&
-                    RefersToSameRelease(primary.Release, pair.existing.Release))
+                    primary.Release.IsSameReleaseAs(pair.existing.Release))
                 .Select(pair => pair.index)
                 .ToList();
             if (matchingIndexes.Count == 0)
@@ -1579,7 +1518,7 @@ internal sealed class ReleaseSearchQueryExecutor(
         {
             var release = releases[releaseIndex];
             var matchingGroupIndexes = Enumerable.Range(0, groups.Count)
-                .Where(index => RefersToSameRelease(release, releases[groups[index][0]]))
+                .Where(index => release.IsSameReleaseAs(releases[groups[index][0]]))
                 .ToArray();
             if (matchingGroupIndexes.Length == 0)
             {
@@ -1781,7 +1720,7 @@ internal sealed class ReleaseSearchQueryExecutor(
                 if (!string.IsNullOrWhiteSpace(release.ExternalId) &&
                     releasesByExternalId.TryGetValue(release.ExternalId, out var existing))
                 {
-                    if (HasConflictingImmutableIdentity(existing, release))
+                    if (existing.HasConflictingIdentity(release))
                     {
                         releases.Add(release);
                         releasesByExternalId.Remove(release.ExternalId);
