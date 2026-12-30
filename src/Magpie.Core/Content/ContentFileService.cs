@@ -1614,14 +1614,15 @@ internal sealed class ContentFileService(
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (file.Coverage.Count > 0 &&
-                await mediaFileRepository.GetByIdAsync(file.Id, cancellationToken).ConfigureAwait(false) is not null)
-            {
-                continue;
-            }
-
             try
             {
+                var remainingFile = await mediaFileRepository.GetByIdAsync(file.Id, cancellationToken)
+                    .ConfigureAwait(false);
+                if (remainingFile is not null)
+                {
+                    continue;
+                }
+
                 using var paths = fileSystem.AcquireImportPaths([file.FilePath]);
                 if (!fileSystem.FileExists(file.FilePath))
                 {
@@ -1631,7 +1632,7 @@ internal sealed class ContentFileService(
 
                 fileSystem.DeleteFile(file.FilePath);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 logger.LogError(
                     ex,

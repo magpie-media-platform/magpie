@@ -1437,6 +1437,75 @@ public sealed class ContentFileServiceTests
     }
 
     [Test]
+    public async Task DeleteFilesAsync_KeepsTheFileOnDisk_WhenTheFileWasReassigned()
+    {
+        // Arrange
+        var path = Path.Combine(_rootFolder.Path, "reassigned.mkv");
+        var content = new ContentItem { Id = Guid.NewGuid(), ContentHierarchyItemId = _leaf.Id };
+        var mediaFile = new MediaFile
+        {
+            Id = Guid.NewGuid(),
+            ContentItemId = content.Id,
+            FileKind = "Video",
+            FilePath = path
+        };
+        content.MediaFiles.Add(mediaFile);
+        _files[path] = 100;
+        _mediaFiles.Setup(repository => repository.GetByIdAsync(mediaFile.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(mediaFile with { ContentItemId = Guid.NewGuid() });
+
+        // Act
+        await _subject.DeleteFilesAsync([_leaf with { ContentItem = content }]).ConfigureAwait(false);
+
+        // Assert
+        _fileSystem.Verify(fileSystem => fileSystem.DeleteFile(It.IsAny<string>()), Times.Never);
+    }
+
+    [Test]
+    public async Task DeleteFilesAsync_DeletesTheOtherFilesAndRecordsTheFailure_WhenAFileLookupFails()
+    {
+        // Arrange
+        var failedPath = Path.Combine(_rootFolder.Path, "failed.mkv");
+        var freePath = Path.Combine(_rootFolder.Path, "free.mkv");
+        var content = new ContentItem { Id = Guid.NewGuid(), ContentHierarchyItemId = _leaf.Id };
+        var failedFile = new MediaFile
+        {
+            Id = Guid.NewGuid(),
+            ContentItemId = content.Id,
+            FileKind = "Video",
+            FilePath = failedPath
+        };
+        content.MediaFiles.Add(failedFile);
+        content.MediaFiles.Add(new MediaFile
+        {
+            Id = Guid.NewGuid(),
+            ContentItemId = content.Id,
+            FileKind = "Video",
+            FilePath = freePath
+        });
+        _files[failedPath] = 100;
+        _files[freePath] = 100;
+        _mediaFiles.Setup(repository => repository.GetByIdAsync(failedFile.Id, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("The lookup failed."));
+
+        // Act
+        await _subject.DeleteFilesAsync([_leaf with { ContentItem = content }]).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            _fileSystem.Verify(fileSystem => fileSystem.DeleteFile(failedPath), Times.Never);
+            _fileSystem.Verify(fileSystem => fileSystem.DeleteFile(freePath), Times.Once);
+            _auditRecords.Verify(
+                repository => repository.CreateAsync(
+                    It.Is<AuditRecord>(record =>
+                        record.Operation == "FileDeleteFailed" && record.EntityId == failedFile.Id.ToString()),
+                    It.IsAny<CancellationToken>()),
+                Times.Once);
+        }
+    }
+
+    [Test]
     public async Task DeleteFilesAsync_DeletesTheOtherFilesAndRecordsTheFailure_WhenOneFileCannotBeDeleted()
     {
         // Arrange
