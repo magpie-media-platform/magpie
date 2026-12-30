@@ -80,8 +80,7 @@ internal sealed class SQLiteDatabaseManagementProvider(
     private enum ValidationPurpose
     {
         Restore,
-        Inventory,
-        Recovery
+        Inventory
     }
 
     public string Provider => "SQLite";
@@ -102,8 +101,7 @@ internal sealed class SQLiteDatabaseManagementProvider(
         CancellationToken cancellationToken = default)
     {
         var applied = await context.Database.GetAppliedMigrationsAsync(cancellationToken).ConfigureAwait(false);
-        var newest = context.Database.GetMigrations().Max(StringComparer.Ordinal);
-        return [.. applied.Where(migration => string.CompareOrdinal(migration, newest) > 0)];
+        return context.Database.GetNewerMigrations(applied);
     }
 
     private static string GetDataDirectory(string liveDatabasePath)
@@ -1000,7 +998,7 @@ internal sealed class SQLiteDatabaseManagementProvider(
     {
         if (!File.Exists(databasePath) || !HasSidecars(databasePath, nonemptyOnly: true))
         {
-            return GetDatabaseValidationError(databasePath, ValidationPurpose.Recovery);
+            return GetDatabaseValidationError(databasePath);
         }
 
         var copy = Path.Combine(Path.GetDirectoryName(databasePath)!, Path.GetRandomFileName());
@@ -1015,7 +1013,7 @@ internal sealed class SQLiteDatabaseManagementProvider(
                 }
             }
 
-            return GetDatabaseValidationError(copy, ValidationPurpose.Recovery, recoverSidecars: true);
+            return GetDatabaseValidationError(copy, recoverSidecars: true);
         }
         finally
         {
@@ -1346,9 +1344,7 @@ internal sealed class SQLiteDatabaseManagementProvider(
             }
 
             var migrations = context.Database.GetMigrations().ToArray();
-            if (migrations.Length == 0 || !applied.Contains(migrations[0]) ||
-                applied.Except(migrations).Any(id => purpose != ValidationPurpose.Recovery ||
-                    string.CompareOrdinal(id, migrations[^1]) >= 0))
+            if (context.Database.GetRestoreMigration(applied) is null)
             {
                 return "The SQLite backup has unknown or incomplete Magpie migrations.";
             }

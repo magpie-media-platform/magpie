@@ -91,8 +91,7 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
         CancellationToken cancellationToken = default)
     {
         var applied = await context.Database.GetAppliedMigrationsAsync(cancellationToken).ConfigureAwait(false);
-        var newest = context.Database.GetMigrations().Max(StringComparer.Ordinal);
-        return [.. applied.Where(migration => string.CompareOrdinal(migration, newest) > 0)];
+        return context.Database.GetNewerMigrations(applied);
     }
 
     public async Task<string> BackupAsync(BackupCreateOptions options, CancellationToken cancellationToken = default)
@@ -210,17 +209,9 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
                 ["--no-owner", "--exit-on-error", $"--dbname={restoreDatabase}", path],
                 cancellationToken).ConfigureAwait(false);
 
-            var knownMigrations = context.Database.GetMigrations().ToHashSet(StringComparer.Ordinal);
-            var unknown = (await ExecuteAsync(restoreDatabase, AppliedMigrationsSql, [], cancellationToken)
-                    .ConfigureAwait(false))
-                .Select(row => (string)row[0])
-                .Where(migration => !knownMigrations.Contains(migration))
-                .ToArray();
-            if (unknown.Length > 0)
-            {
-                throw new InvalidOperationException(
-                    $"The restored database contains unknown migrations: {string.Join(", ", unknown)}.");
-            }
+            var applied = await ExecuteAsync(restoreDatabase, AppliedMigrationsSql, [], cancellationToken)
+                .ConfigureAwait(false);
+            context.Database.ValidateRestoreMigrations([.. applied.Select(row => (string)row[0])]);
 
             await ExecuteAsync(
                 MaintenanceDatabase,

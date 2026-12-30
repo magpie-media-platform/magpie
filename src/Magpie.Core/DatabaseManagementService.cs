@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
-using Magpie.Abstractions;
 using Magpie.Abstractions.Database;
 using Magpie.Abstractions.Repositories;
 using Magpie.Core.Events;
@@ -97,18 +96,9 @@ internal sealed class DatabaseManagementService(
             return false;
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        if (!system.GetInfo().RestartSupported)
-        {
-            throw new MagpieShutdownException("The host is not supervised.");
-        }
-
-        if (!await recoverable.StageRestoreAsync(backupId, cancellationToken).ConfigureAwait(false))
-        {
-            return false;
-        }
-
-        await system.RequestRestartAsync(callerUserId, cancellationToken).ConfigureAwait(false);
-        return true;
+        return await system.RequestRestartAsync(
+            callerUserId,
+            token => recoverable.StageRestoreAsync(backupId, token),
+            cancellationToken).ConfigureAwait(false);
     }
 }

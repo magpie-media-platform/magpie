@@ -10,6 +10,9 @@ using Magpie.Models;
 using Magpie.Models.Data;
 using Magpie.Sdk.Services;
 
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
+
 using Moq;
 
 using NUnit.Framework;
@@ -143,23 +146,16 @@ public sealed class DatabaseManagementServiceTests
         // Arrange
         var provider = new Mock<IDatabaseManagementProvider>();
         var recoverable = provider.As<IRecoverableDatabaseManagementProvider>();
-        var system = new Mock<IMagpieSystem>();
-        system
-            .Setup(candidate => candidate.GetInfo())
-            .Returns(new SystemInfo
-            {
-                Version = "1.0.0",
-                Runtime = "runtime",
-                OperatingSystem = "os",
-                Architecture = "x64",
-                SystemRoot = "root",
-                NodeId = "node-1",
-                StartedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
-                RestartSupported = false
-            });
+        var system = new MagpieSystem(
+            new HostStatusInfo(),
+            new MagpieHostEnvironment("node", false, false, "", "", "", "", DateTime.UtcNow),
+            Mock.Of<IHostApplicationLifetime>(),
+            Mock.Of<IAuditRecordRepository>(),
+            TimeProvider.System,
+            NullLogger<MagpieSystem>.Instance);
         var subject = new DatabaseManagementService(
             provider.Object,
-            system.Object,
+            system,
             Mock.Of<IAuditRecordRepository>(),
             Mock.Of<IEventBus>(),
             TimeProvider.System);
@@ -175,6 +171,148 @@ public sealed class DatabaseManagementServiceTests
             recoverable.Verify(
                 candidate => candidate.StageRestoreAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
                 Times.Never);
+        }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task RestoreBackupAsync_OnlyStagesTheAcceptedRequest_WhenAnotherScopeOverlaps(bool duringAudit)
+    {
+        // Arrange
+        var status = new HostStatusInfo { Mode = HostMode.Sentinel };
+        var lifetime = new Mock<IHostApplicationLifetime>();
+        var audit = new Mock<IAuditRecordRepository>();
+        var staged = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var audited = new TaskCompletionSource<AuditRecord>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var user = Guid.NewGuid();
+        var provider = new Mock<IRecoverableDatabaseManagementProvider>();
+        provider.Setup(p => p.StageRestoreAsync("accepted", It.IsAny<CancellationToken>())).Returns(staged.Task);
+        provider.Setup(p => p.StageRestoreAsync("rejected", It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        audit.Setup(repository => repository.CreateAsync(
+            It.Is<AuditRecord>(record => record.UserId == user && record.Operation == "Restart"),
+            It.IsAny<CancellationToken>())).Returns(audited.Task);
+        var firstSystem = new MagpieSystem(
+            status,
+            new MagpieHostEnvironment("node", false, true, "", "", "", "", DateTime.UtcNow),
+            lifetime.Object,
+            audit.Object,
+            TimeProvider.System,
+            NullLogger<MagpieSystem>.Instance);
+        var secondSystem = new MagpieSystem(
+            status,
+            new MagpieHostEnvironment("node", false, true, "", "", "", "", DateTime.UtcNow),
+            lifetime.Object,
+            audit.Object,
+            TimeProvider.System,
+            NullLogger<MagpieSystem>.Instance);
+        var first = new DatabaseManagementService(
+            provider.Object, firstSystem, audit.Object, Mock.Of<IEventBus>(), TimeProvider.System);
+        var second = new DatabaseManagementService(
+            provider.Object, secondSystem, audit.Object, Mock.Of<IEventBus>(), TimeProvider.System);
+
+        if (duringAudit)
+        {
+            staged.SetResult(true);
+        }
+
+        // Act
+        var accepted = first.RestoreBackupAsync("accepted", user);
+        var completedEarly = accepted.IsCompleted;
+        var overlapping = second.RestoreBackupAsync("rejected", Guid.NewGuid());
+        var shutdown = secondSystem.RequestShutdownAsync(null);
+        staged.TrySetResult(true);
+        audited.SetResult(new AuditRecord { Category = "System", Operation = "Restart" });
+        var restarted = await accepted.ConfigureAwait(false);
+        var late = second.RestoreBackupAsync("rejected", user);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(completedEarly, Is.False);
+            Assert.That(restarted, Is.True);
+            Assert.ThrowsAsync<MagpieShutdownException>(() => overlapping);
+            Assert.ThrowsAsync<MagpieShutdownException>(() => shutdown);
+            Assert.ThrowsAsync<MagpieShutdownException>(() => late);
+            provider.Verify(p => p.StageRestoreAsync("accepted", It.IsAny<CancellationToken>()), Times.Once);
+            provider.Verify(p => p.StageRestoreAsync("rejected", It.IsAny<CancellationToken>()), Times.Never);
+            lifetime.Verify(host => host.StopApplication(), Times.Once);
+            Assert.That(status.ShutdownExitCode, Is.EqualTo(MagpieExitCodes.Restart));
+        }
+    }
+
+    [Test]
+    public async Task RestoreBackupAsync_DoesNotStage_WhenShutdownWasAlreadyAccepted()
+    {
+        // Arrange
+        var status = new HostStatusInfo { Mode = HostMode.Sentinel };
+        var system = new MagpieSystem(
+            status,
+            new MagpieHostEnvironment("node", false, true, "", "", "", "", DateTime.UtcNow),
+            Mock.Of<IHostApplicationLifetime>(),
+            Mock.Of<IAuditRecordRepository>(),
+            TimeProvider.System,
+            NullLogger<MagpieSystem>.Instance);
+        await system.RequestShutdownAsync(null).ConfigureAwait(false);
+        var provider = new Mock<IRecoverableDatabaseManagementProvider>();
+        var subject = new DatabaseManagementService(
+            provider.Object, system, Mock.Of<IAuditRecordRepository>(), Mock.Of<IEventBus>(),
+            TimeProvider.System);
+
+        // Act
+        Assert.ThrowsAsync<MagpieShutdownException>(() => subject.RestoreBackupAsync("backup", Guid.NewGuid()));
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            provider.Verify(
+                p => p.StageRestoreAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+                Times.Never);
+            Assert.That(status.ShutdownExitCode, Is.EqualTo(MagpieExitCodes.Shutdown));
+        }
+    }
+
+    [Test]
+    public async Task RestoreBackupAsync_ReleasesTheRestart_WhenPreparationDoesNotCommit()
+    {
+        // Arrange
+        var provider = new Mock<IRecoverableDatabaseManagementProvider>();
+        provider.SetupSequence(p => p.StageRestoreAsync("backup", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false)
+            .ThrowsAsync(new MagpieException("Restore denied."))
+            .ThrowsAsync(new OperationCanceledException())
+            .ReturnsAsync(true);
+        var status = new HostStatusInfo { Mode = HostMode.Sentinel };
+        var lifetime = new Mock<IHostApplicationLifetime>();
+        var audit = new Mock<IAuditRecordRepository>();
+        var system = new MagpieSystem(
+            status,
+            new MagpieHostEnvironment("node", false, true, "", "", "", "", DateTime.UtcNow),
+            lifetime.Object,
+            audit.Object,
+            TimeProvider.System,
+            NullLogger<MagpieSystem>.Instance);
+        var subject = new DatabaseManagementService(
+            provider.Object, system, audit.Object, Mock.Of<IEventBus>(), TimeProvider.System);
+
+        // Act
+        var declined = await subject.RestoreBackupAsync("backup", Guid.NewGuid()).ConfigureAwait(false);
+        Assert.ThrowsAsync<MagpieException>(() => subject.RestoreBackupAsync("backup", Guid.NewGuid()));
+        Assert.ThrowsAsync<OperationCanceledException>(() => subject.RestoreBackupAsync("backup", Guid.NewGuid()));
+        var requestedAfterFailures = status.IsShutdownRequested;
+        var stopsAfterFailures = lifetime.Invocations.Count;
+        var auditsAfterFailures = audit.Invocations.Count;
+        var accepted = await subject.RestoreBackupAsync("backup", Guid.NewGuid()).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(declined, Is.False);
+            Assert.That(requestedAfterFailures, Is.False);
+            Assert.That(stopsAfterFailures, Is.Zero);
+            Assert.That(auditsAfterFailures, Is.Zero);
+            Assert.That(accepted, Is.True);
+            Assert.That(status.IsShutdownRequested, Is.True);
+            lifetime.Verify(host => host.StopApplication(), Times.Once);
         }
     }
 }

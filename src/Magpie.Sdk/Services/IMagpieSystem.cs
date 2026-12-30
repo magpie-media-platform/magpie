@@ -45,4 +45,19 @@ public interface IMagpieSystem
     /// <param name="actingUserId">The user to record as the actor, or <see langword="null"/> for the system</param>
     /// <param name="cancellationToken">The token that cancels the operation</param>
     Task RequestRestartAsync(Guid? actingUserId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Requests a graceful restart of the host after a preparation step.
+    /// </summary>
+    /// <remarks>
+    /// Other shutdown and restart requests are rejected while the preparation runs.
+    /// </remarks>
+    /// <param name="actingUserId">The user to record as the actor, or <see langword="null"/> for the system</param>
+    /// <param name="prepare">The preparation, which returns whether to restart</param>
+    /// <param name="cancellationToken">The token that cancels the operation</param>
+    /// <returns>Whether the host restarts</returns>
+    Task<bool> RequestRestartAsync(
+        Guid? actingUserId,
+        Func<CancellationToken, Task<bool>> prepare,
+        CancellationToken cancellationToken = default);
 }

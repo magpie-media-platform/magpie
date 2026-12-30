@@ -142,8 +142,7 @@ internal sealed class SqlServerDatabaseManagementProvider(
         CancellationToken cancellationToken = default)
     {
         var applied = await context.Database.GetAppliedMigrationsAsync(cancellationToken).ConfigureAwait(false);
-        var newest = context.Database.GetMigrations().Max(StringComparer.Ordinal);
-        return [.. applied.Where(migration => string.CompareOrdinal(migration, newest) > 0)];
+        return context.Database.GetNewerMigrations(applied);
     }
 
     public async Task<string> BackupAsync(BackupCreateOptions options, CancellationToken cancellationToken = default)
@@ -273,15 +272,8 @@ internal sealed class SqlServerDatabaseManagementProvider(
         {
             await RestoreAsync(database, path, cancellationToken).ConfigureAwait(false);
 
-            var knownMigrations = context.Database.GetMigrations().ToHashSet(StringComparer.Ordinal);
-            var unknown = (await context.Database.GetAppliedMigrationsAsync(cancellationToken).ConfigureAwait(false))
-                .Where(migration => !knownMigrations.Contains(migration))
-                .ToArray();
-            if (unknown.Length > 0)
-            {
-                throw new InvalidOperationException(
-                    $"The restored database contains unknown migrations: {string.Join(", ", unknown)}.");
-            }
+            var applied = await GetAppliedMigrationsAsync(cancellationToken).ConfigureAwait(false);
+            context.Database.ValidateRestoreMigrations(applied);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
