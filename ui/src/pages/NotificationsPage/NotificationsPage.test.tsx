@@ -9,6 +9,7 @@ import { ToastList, ToastProvider, ToastStateProvider, ToastViewport } from '@/c
 import { TooltipProvider } from '@/components/ui/Tooltip';
 import { AuthProvider, Role } from '@/auth';
 import { SchemaDataType } from '@/hooks/useProviderSchema';
+import type { PropertyCriterion } from '@/lib/eventContextCriteria';
 import { testEffectivePermissions } from '@/test/permissions';
 
 import { NotificationsPage } from './NotificationsPage';
@@ -498,6 +499,125 @@ describe('NotificationsPage row actions', () => {
                         },
                     },
                 }),
+            );
+        });
+    });
+
+    describe('event name conditions', () => {
+        let eventName: PropertyCriterion<string>;
+
+        beforeEach(() => {
+            vi.mocked(apiGet).mockImplementation(async (url: string) => {
+                if (url === '/notification-rules') {
+                    return [{ ...mockRules[0], eventFilter: { eventName } }];
+                }
+                return url === '/providers' ? notificationProviders : [];
+            });
+        });
+
+        it.each([
+            { operator: 'In', values: ['download.imported', 'download.failed'] },
+            { operator: 'NotIn', values: ['download.failed'], negate: true },
+            { operator: 'Equals', value: 'literal[', negate: true },
+            { operator: 'IsNull' },
+            { operator: 'Regex', value: '^download', negate: true },
+        ])('keeps a stored $operator condition when the rule is renamed', async (stored) => {
+            // Arrange
+            eventName = stored;
+            const user = userEvent.setup();
+            render(<NotificationsPage />, { wrapper: TestWrapper });
+            await user.click(await screen.findByRole('button', { name: 'Edit Failures Webhook' }));
+
+            // Act
+            await user.type(screen.getByLabelText(/^Name/), ' alerts');
+            await user.click(screen.getByRole('button', { name: 'Save' }));
+
+            // Assert
+            await waitFor(() =>
+                expect(apiPatch).toHaveBeenCalledWith(
+                    '/notification-rules/rule-1',
+                    expect.objectContaining({
+                        name: { value: 'Failures Webhook alerts' },
+                        eventFilter: { value: { eventName: stored, eventContext: undefined } },
+                    }),
+                ),
+            );
+        });
+
+        it('requires a pattern when a stored condition is replaced', async () => {
+            // Arrange
+            eventName = { operator: 'In', values: ['download.imported', 'download.failed'] };
+            const user = userEvent.setup();
+            render(<NotificationsPage />, { wrapper: TestWrapper });
+            await user.click(await screen.findByRole('button', { name: 'Edit Failures Webhook' }));
+            expect(screen.getByLabelText('Event Name Filter')).toHaveValue(
+                'is one of download.imported, download.failed',
+            );
+
+            // Act
+            await user.click(screen.getByRole('button', { name: 'Replace with Pattern' }));
+            await user.click(screen.getByRole('button', { name: 'Save' }));
+
+            // Assert
+            expect(await screen.findByText('Pattern is required')).toBeInTheDocument();
+            expect(apiPatch).not.toHaveBeenCalled();
+
+            // Act
+            await user.type(screen.getByLabelText('Event Name Pattern'), '^content');
+            await user.click(screen.getByRole('button', { name: 'Save' }));
+
+            // Assert
+            await waitFor(() =>
+                expect(apiPatch).toHaveBeenCalledWith(
+                    '/notification-rules/rule-1',
+                    expect.objectContaining({
+                        eventFilter: { value: { eventName: { operator: 'regex', value: '^content' } } },
+                    }),
+                ),
+            );
+        });
+
+        it('matches every event when an existing pattern is cleared', async () => {
+            // Arrange
+            eventName = { operator: 'Regex', value: '^content' };
+            const user = userEvent.setup();
+            render(<NotificationsPage />, { wrapper: TestWrapper });
+            await user.click(await screen.findByRole('button', { name: 'Edit Failures Webhook' }));
+
+            // Act
+            await user.clear(screen.getByLabelText('Event Name Pattern'));
+            await user.click(screen.getByRole('button', { name: 'Save' }));
+
+            // Assert
+            await waitFor(() =>
+                expect(apiPatch).toHaveBeenCalledWith(
+                    '/notification-rules/rule-1',
+                    expect.objectContaining({
+                        eventFilter: { value: { eventName: undefined, eventContext: undefined } },
+                    }),
+                ),
+            );
+        });
+
+        it('saves the negate switch of a pattern', async () => {
+            // Arrange
+            eventName = { operator: 'Regex', value: '^content', negate: true };
+            const user = userEvent.setup();
+            render(<NotificationsPage />, { wrapper: TestWrapper });
+            await user.click(await screen.findByRole('button', { name: 'Edit Failures Webhook' }));
+
+            // Act
+            await user.click(screen.getByRole('switch', { name: 'Negate event name pattern' }));
+            await user.click(screen.getByRole('button', { name: 'Save' }));
+
+            // Assert
+            await waitFor(() =>
+                expect(apiPatch).toHaveBeenCalledWith(
+                    '/notification-rules/rule-1',
+                    expect.objectContaining({
+                        eventFilter: { value: { eventName: { operator: 'Regex', value: '^content', negate: false } } },
+                    }),
+                ),
             );
         });
     });

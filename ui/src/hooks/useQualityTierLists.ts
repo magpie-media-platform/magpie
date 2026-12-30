@@ -11,6 +11,7 @@ export interface StringPropertyCriterion {
     operator?: CriteriaValueOperator;
     value?: string | null;
     values?: string[];
+    negate?: boolean;
 }
 
 export type CriteriaValueOperator =

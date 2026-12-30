@@ -6,9 +6,10 @@ import type { CriteriaValueOperator } from '@/hooks/useQualityTierLists';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Select, SelectTrigger, SelectContent, SelectItem } from '@/components/ui/Select';
+import { Switch } from '@/components/ui/Switch';
 import { Tooltip } from '@/components/ui/Tooltip';
 import { hasBlankField } from './criteriaEditorUtils';
-import { CRITERION_OPERATORS, isSetOperator, type CriterionOperator } from './criterionOperators';
+import { CRITERION_OPERATORS, isSetOperator, isUnaryOperator, type CriterionOperator } from './criterionOperators';
 
 import './CriteriaEditor.css';
 import './EditorControls.css';
@@ -22,6 +23,8 @@ export interface Criterion {
     field: string;
     operator: StoredCriterionOperator;
     value: string;
+    negate?: boolean;
+    storedSetValues?: string[];
 }
 
 interface CriteriaEditorProps {
@@ -43,6 +46,12 @@ function generateCriterionId(): string {
 }
 
 function operatorLabel(operator: StoredCriterionOperator): string {
+    if (operator === 'IsNull') {
+        return 'Is Empty';
+    }
+    if (operator === 'IsNotNull') {
+        return 'Is Not Empty';
+    }
     return CRITERION_OPERATORS.find((option) => option.value === operator)?.label ?? operator;
 }
 
@@ -92,6 +101,13 @@ export function CriteriaEditor({
         [criteria, onChange],
     );
 
+    const handleNegateChange = useCallback(
+        (id: string, negate: boolean) => {
+            onChange(criteria.map((c) => (c.id === id ? { ...c, negate } : c)));
+        },
+        [criteria, onChange],
+    );
+
     return (
         <div className="criteria-editor" data-component="criteria-editor">
             <div className="criteria-editor__header">
@@ -126,6 +142,7 @@ export function CriteriaEditor({
                             onFieldChange={handleFieldChange}
                             onOperatorChange={handleOperatorChange}
                             onValueChange={handleValueChange}
+                            onNegateChange={handleNegateChange}
                             onRemove={handleRemoveCriterion}
                         />
                     ))}
@@ -148,6 +165,7 @@ interface CriterionRowProps {
     onFieldChange: (id: string, field: string) => void;
     onOperatorChange: (id: string, operator: CriterionOperator) => void;
     onValueChange: (id: string, value: string) => void;
+    onNegateChange: (id: string, negate: boolean) => void;
     onRemove: (id: string) => void;
 }
 
@@ -158,10 +176,12 @@ function CriterionRow({
     onFieldChange,
     onOperatorChange,
     onValueChange,
+    onNegateChange,
     onRemove,
 }: CriterionRowProps): ReactNode {
     const isSet = isSetOperator(criterion.operator);
-    const valuePlaceholder = isSet ? 'Comma-separated values' : 'Value';
+    const isUnary = isUnaryOperator(criterion.operator);
+    const valuePlaceholder = isUnary ? 'No value needed' : isSet ? 'Comma-separated values' : 'Value';
 
     return (
         <li className="criteria-editor__row" role="listitem" data-criterion-id={criterion.id}>
@@ -212,13 +232,24 @@ function CriterionRow({
                 value={criterion.value}
                 onChange={(e) => onValueChange(criterion.id, e.target.value)}
                 placeholder={valuePlaceholder}
-                disabled={disabled}
+                disabled={disabled || isUnary}
                 size="sm"
                 className="criteria-editor__value-input"
                 aria-label={`Criterion ${index + 1} value`}
                 data-field="value"
                 data-value-kind={isSet ? 'set' : 'single'}
             />
+
+            <div className="criteria-editor__negate">
+                <Switch
+                    checked={criterion.negate ?? false}
+                    onCheckedChange={(negate) => onNegateChange(criterion.id, negate)}
+                    disabled={disabled}
+                    aria-label={`Criterion ${index + 1} negate`}
+                    data-field="negate"
+                />
+                <span className="criteria-editor__negate-label">Negate</span>
+            </div>
 
             <Tooltip content="Remove criterion">
                 <button

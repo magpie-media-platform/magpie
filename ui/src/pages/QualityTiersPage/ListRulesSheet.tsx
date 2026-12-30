@@ -8,6 +8,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription, SheetFo
 import { CriteriaEditor, type Criterion } from './CriteriaEditor';
 import { hasBlankField } from './criteriaEditorUtils';
 import { ExclusionsEditor, type ExclusionDraft } from './RulesEditor';
+import { hasIncompleteExclusion, INCOMPLETE_EXCLUSION } from './rulesEditorUtils';
 
 interface ListRulesSheetProps {
     open: boolean;
@@ -42,18 +43,21 @@ export function ListRulesSheet({
     onCancelStaleSave,
     onConfirmStaleSave,
 }: ListRulesSheetProps) {
-    const [showBlankFieldError, setShowBlankFieldError] = useState(false);
+    const [showError, setShowError] = useState(false);
     const hasBlankCriterionField =
         criteria.some(hasBlankField) || exclusions.some((exclusion) => exclusion.criteria.some(hasBlankField));
+    const error = hasBlankCriterionField
+        ? 'Every criterion needs a field name'
+        : hasIncompleteExclusion(exclusions)
+          ? INCOMPLETE_EXCLUSION
+          : null;
 
     const handleSave = useCallback(() => {
-        if (hasBlankCriterionField) {
-            setShowBlankFieldError(true);
-            return;
+        setShowError(!!error);
+        if (!error) {
+            onSave();
         }
-        setShowBlankFieldError(false);
-        onSave();
-    }, [hasBlankCriterionField, onSave]);
+    }, [error, onSave]);
 
     return (
         <Sheet open={open} onOpenChange={onOpenChange}>
@@ -90,9 +94,9 @@ export function ListRulesSheet({
                         helpText="Matching any exclusion rejects the release before any tier in this list is evaluated."
                         disabled={isSubmitting}
                     />
-                    {showBlankFieldError && hasBlankCriterionField && (
+                    {showError && error && (
                         <p className="tier-form__error" role="alert">
-                            Every criterion needs a field name
+                            {error}
                         </p>
                     )}
                 </div>

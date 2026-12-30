@@ -16,7 +16,7 @@ In a [cluster](clustering.md), each node matches the events that start on that n
 
 On **Admin > Notifications**, **Add Rule** takes a name, a provider with its **Provider Settings**, an **Event Name Pattern**, optional **Context Filters**, and an **Enabled** switch.
 
-The event-name pattern is a regular expression matched against the event name. For example, `^content\.hierarchyItem\.created$` matches the creation of a collection item, and for a [hierarchical content type](../using/collection.md#content-types-and-hierarchy) it also matches the title's child items. An empty pattern matches every event.
+The event-name pattern is a regular expression matched against the event name. For example, `^content\.hierarchyItem\.created$` matches the creation of a collection item, and for a [hierarchical content type](../using/collection.md#content-types-and-hierarchy) it also matches the title's child items. An empty pattern matches every event. Turn on **Negate** to match every event except those.
 
 ### Matching event context
 

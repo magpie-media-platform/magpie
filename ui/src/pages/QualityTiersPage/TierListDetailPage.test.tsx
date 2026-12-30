@@ -828,6 +828,99 @@ describe('TierListDetailPage Add Tier button', () => {
     });
 });
 
+describe('TierListDetailPage stored rule edits', () => {
+    const { mockApiGet, mockApiPatch } = setupMockApi();
+    const listExclusion = {
+        id: 'age-missing',
+        kind: 'Exclude',
+        name: 'Missing age',
+        criteria: { and: [{ items: { Age: { operator: 'IsNull' } } }] },
+    } as const;
+    const tierExclusion = {
+        id: 'age-present',
+        kind: 'Exclude',
+        name: 'Known age',
+        criteria: { and: [{ items: { Age: { operator: 'IsNotNull' } } }] },
+    } as const;
+    const criteria = { and: [{ items: { Title: { operator: 'ContainsString', value: 'CAM', negate: true } } }] };
+
+    beforeEach(() => {
+        const list = mockApiTierLists['qtl-1'];
+        const rank = list.qualityTierRanks[0];
+        const detail = {
+            ...list,
+            rules: [listExclusion],
+            qualityTierRanks: [{ ...rank, qualityTier: { ...rank.qualityTier, criteria, rules: [tierExclusion] } }],
+        };
+        mockApiGet.mockImplementation(async (url: string) => {
+            if (url === '/quality-tier-lists/qtl-1') {
+                return detail;
+            }
+            return url.startsWith('/quality-tier-lists') ? [detail] : [];
+        });
+    });
+
+    it('preserves a negated title criterion when only the tier name changes', async () => {
+        const user = userEvent.setup();
+        await renderAndWaitForData(Role.Manager);
+        await user.click(screen.getByRole('button', { name: 'Edit Bluray-1080p' }));
+        expect(screen.getByRole('switch', { name: 'Criterion 1 negate' })).toBeChecked();
+        await user.type(screen.getByLabelText(/^Name/), ' HD');
+        await user.click(screen.getByRole('button', { name: 'Save' }));
+
+        await waitFor(() =>
+            expect(mockApiPatch).toHaveBeenCalledWith('/quality-tiers/t1-1', {
+                name: { value: 'Bluray-1080p HD' },
+                criteria: { value: criteria },
+                rules: { value: [tierExclusion] },
+            }),
+        );
+    });
+
+    it('preserves the unary condition when renaming a tier exclusion', async () => {
+        const user = userEvent.setup();
+        await renderAndWaitForData(Role.Manager);
+        await user.click(screen.getByRole('button', { name: 'Edit Bluray-1080p' }));
+        await user.type(screen.getByLabelText('Exclusion name'), ' only');
+        await user.click(screen.getByRole('button', { name: 'Save' }));
+
+        await waitFor(() =>
+            expect(mockApiPatch).toHaveBeenCalledWith(
+                '/quality-tiers/t1-1',
+                expect.objectContaining({ rules: { value: [{ ...tierExclusion, name: 'Known age only' }] } }),
+            ),
+        );
+    });
+
+    it('preserves the unary condition when renaming a list exclusion', async () => {
+        const user = userEvent.setup();
+        await renderAndWaitForData(Role.Manager);
+        await user.click(screen.getByRole('button', { name: /criteria \+ exclusions/i }));
+        expect(screen.getByLabelText('Criterion 1 value')).toBeDisabled();
+        await user.type(screen.getByLabelText('Exclusion name'), ' only');
+        await user.click(screen.getByRole('button', { name: /save criteria and exclusions/i }));
+
+        await waitFor(() =>
+            expect(mockApiPatch).toHaveBeenCalledWith('/quality-tier-lists/qtl-1', {
+                rules: { value: [{ ...listExclusion, name: 'Missing age only' }] },
+            }),
+        );
+    });
+
+    it('blocks a tier exclusion after removing its only condition', async () => {
+        const user = userEvent.setup();
+        await renderAndWaitForData(Role.Manager);
+        await user.click(screen.getByRole('button', { name: 'Edit Bluray-1080p' }));
+        await user.click(screen.getAllByRole('button', { name: 'Remove criterion 1' })[1]);
+        await user.click(screen.getByRole('button', { name: 'Save' }));
+
+        expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent(
+            /each exclusion needs at least one complete criterion/i,
+        );
+        expect(mockApiPatch).not.toHaveBeenCalled();
+    });
+});
+
 describe('TierListDetailPage management actions', () => {
     setupMockApi();
 
@@ -1637,6 +1730,43 @@ describe('TierListDetailPage list criteria and exclusions', () => {
 
         expect(screen.getByText('Unsaved Changes')).toBeInTheDocument();
         expect(document.querySelector('[data-component="list-rules-form"]')).toBeInTheDocument();
+    });
+
+    it('blocks an empty named list exclusion until a criterion has been completed', async () => {
+        const user = userEvent.setup();
+        await renderAndWaitForData(Role.Manager);
+        await openListRules(user);
+
+        await user.click(screen.getByRole('button', { name: 'Add Exclusion' }));
+        await user.type(screen.getByLabelText('Exclusion name'), 'Reject CAM');
+        const save = screen.getByRole('button', { name: /save criteria and exclusions/i });
+        await user.click(save);
+        expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent(
+            /each exclusion needs at least one complete criterion/i,
+        );
+        expect(mockApiPatch).not.toHaveBeenCalled();
+
+        await user.click(screen.getAllByRole('button', { name: 'Add' })[1]);
+        await user.type(screen.getByLabelText('Criterion 1 field'), 'Source');
+        await user.click(save);
+        expect(mockApiPatch).not.toHaveBeenCalled();
+
+        await user.type(screen.getByLabelText('Criterion 1 value'), 'CAM');
+        await user.click(save);
+        await waitFor(() =>
+            expect(mockApiPatch).toHaveBeenCalledWith('/quality-tier-lists/qtl-1', {
+                rules: {
+                    value: [
+                        {
+                            id: expect.stringMatching(guidPattern),
+                            kind: 'Exclude',
+                            name: 'Reject CAM',
+                            criteria: { and: [{ items: { Source: { operator: 'Equals', value: 'CAM' } } }] },
+                        },
+                    ],
+                },
+            }),
+        );
     });
 
     it('refuses to save a list criterion with no field name', async () => {

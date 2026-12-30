@@ -43,6 +43,10 @@ export const CRITERION_OPERATORS: OperatorOption[] = [
     { value: 'LessThanOrEqual', label: 'At Most', symbol: '<=' },
 ];
 
+export function isUnaryOperator(operator: string): boolean {
+    return operator === 'IsNull' || operator === 'IsNotNull';
+}
+
 export function isSetOperator(operator: string): boolean {
     return SET_OPERATORS.has(operator);
 }

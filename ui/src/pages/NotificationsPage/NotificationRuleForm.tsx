@@ -23,8 +23,10 @@ import {
     validateIntegrationSettings,
     type IntegrationSettingsValidationIssue,
 } from '@/hooks/useValidateSettings';
-import type { EditableEventContextCriterion } from '@/lib/eventContextCriteria';
+import type { EditableEventContextCriterion, PropertyCriterion } from '@/lib/eventContextCriteria';
 import { focusFirstInvalidField } from '@/lib/focusFirstInvalidField';
+
+import { canEditAsPattern, describeEventName, omitBlankPattern } from './notificationEventName';
 
 import './NotificationRuleForm.css';
 
@@ -34,7 +36,7 @@ export interface NotificationRuleFormValues {
     id?: string;
     name: string;
     providerType: string;
-    eventNamePattern: string;
+    eventName?: PropertyCriterion<string>;
     contextFilters: NotificationContextFilter[];
     settings: Record<string, string>;
     enabled: boolean;
@@ -56,7 +58,7 @@ interface NotificationRuleFormProps {
 const emptyValues: NotificationRuleFormValues = {
     name: '',
     providerType: '',
-    eventNamePattern: '',
+    eventName: undefined,
     contextFilters: [],
     settings: {},
     enabled: true,
@@ -70,7 +72,7 @@ function normalizeRule(values: NotificationRuleFormValues): unknown {
     return {
         name: values.name,
         providerType: values.providerType,
-        eventNamePattern: values.eventNamePattern,
+        eventName: omitBlankPattern(values.eventName),
         enabled: values.enabled,
         contextFilters: stripBlankRows(values.contextFilters, isBlankContextFilter),
         settings: values.settings,
@@ -236,8 +238,20 @@ export function NotificationRuleForm({
 
     const handleEventNameChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
         const value = e.target.value;
-        setValues((prev) => ({ ...prev, eventNamePattern: value }));
+        setValues((prev) => ({
+            ...prev,
+            eventName: { operator: 'regex', ...prev.eventName, value },
+        }));
         setErrors((prev) => ({ ...prev, eventNamePattern: '' }));
+    }, []);
+
+    const handleEventNameNegateChange = useCallback((negate: boolean) => {
+        setValues((prev) => ({ ...prev, eventName: { operator: 'regex', ...prev.eventName, negate } }));
+        setErrors((prev) => ({ ...prev, eventNamePattern: '' }));
+    }, []);
+
+    const handleReplaceEventName = useCallback(() => {
+        setValues((prev) => ({ ...prev, eventName: { operator: 'regex', value: '' } }));
     }, []);
 
     const handleEnabledChange = useCallback((enabled: boolean) => {
@@ -294,9 +308,14 @@ export function NotificationRuleForm({
         if (!values.providerType) {
             next.providerType = 'Provider is required';
         }
-        const patternError = validateRegex(values.eventNamePattern);
-        if (patternError) {
-            next.eventNamePattern = patternError;
+        if (values.eventName && canEditAsPattern(values.eventName)) {
+            const pattern = values.eventName.value ?? '';
+            const replacesSavedCondition = !!initialValues?.eventName && !canEditAsPattern(initialValues.eventName);
+            const patternRequired = replacesSavedCondition || values.eventName.negate;
+            const patternError = patternRequired && !pattern.trim() ? 'Pattern is required' : validateRegex(pattern);
+            if (patternError) {
+                next.eventNamePattern = patternError;
+            }
         }
         values.contextFilters.forEach((filter, index) => {
             if (!filter.key.trim()) {
@@ -313,7 +332,7 @@ export function NotificationRuleForm({
         setErrors(next);
         setServerIssues(settingsValidation.issues);
         return Object.keys(next).length === 0 && settingsValidation.isValid;
-    }, [isEditing, schema, values]);
+    }, [initialValues?.eventName, isEditing, schema, values]);
 
     const save = useCallback(async () => {
         conflict.beginOwnSave();
@@ -356,6 +375,7 @@ export function NotificationRuleForm({
     const noProviders = !isProvidersLoading && !hasProvidersError && providers.length === 0;
     const hasSchemaError = values.providerType !== '' && schemaQuery.isError;
     const cannotSubmit = isSubmitting || hasProvidersError || hasSchemaError || conflict.state === 'deleted';
+    const savedCondition = values.eventName && !canEditAsPattern(values.eventName);
 
     return (
         <Sheet open={open} onOpenChange={handleOpenChange}>
@@ -465,41 +485,70 @@ export function NotificationRuleForm({
                             )}
                         </div>
 
-                        <div className="notification-rule-form__field">
-                            <div className="notification-rule-form__label-row">
-                                <Label htmlFor="notif-rule-event-pattern" error={!!errors.eventNamePattern}>
-                                    Event Name Pattern
-                                </Label>
-                                <Tooltip
-                                    content={
-                                        <p>
-                                            Match event names with a regular expression. For example,{' '}
-                                            <code>content\.added</code> matches the event name content.added. Leave
-                                            blank to match every event.
-                                        </p>
-                                    }
-                                    side="top"
+                        {savedCondition ? (
+                            <div className="notification-rule-form__field">
+                                <Label htmlFor="notif-rule-event-condition">Event Name Filter</Label>
+                                <Input
+                                    id="notif-rule-event-condition"
+                                    value={describeEventName(values.eventName)}
+                                    readOnly
+                                />
+                                <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="sm"
+                                    disabled={isSubmitting}
+                                    onClick={handleReplaceEventName}
                                 >
-                                    <button
-                                        type="button"
-                                        className="notification-rule-form__info-button"
-                                        aria-label="Event pattern help"
-                                    >
-                                        <InfoIcon weight="fill" aria-hidden="true" />
-                                    </button>
-                                </Tooltip>
+                                    Replace with Pattern
+                                </Button>
                             </div>
-                            <Input
-                                id="notif-rule-event-pattern"
-                                value={values.eventNamePattern}
-                                onChange={handleEventNameChange}
-                                placeholder=".*"
-                                error={!!errors.eventNamePattern}
-                                errorMessage={errors.eventNamePattern || undefined}
-                                disabled={isSubmitting}
-                                data-field="eventNamePattern"
-                            />
-                        </div>
+                        ) : (
+                            <div className="notification-rule-form__field">
+                                <div className="notification-rule-form__label-row">
+                                    <Label htmlFor="notif-rule-event-pattern" error={!!errors.eventNamePattern}>
+                                        Event Name Pattern
+                                    </Label>
+                                    <Tooltip
+                                        content={
+                                            <p>
+                                                Match event names with a regular expression. For example,{' '}
+                                                <code>content\.added</code> matches the event name content.added. Leave
+                                                blank to match every event.
+                                            </p>
+                                        }
+                                        side="top"
+                                    >
+                                        <button
+                                            type="button"
+                                            className="notification-rule-form__info-button"
+                                            aria-label="Event pattern help"
+                                        >
+                                            <InfoIcon weight="fill" aria-hidden="true" />
+                                        </button>
+                                    </Tooltip>
+                                </div>
+                                <Input
+                                    id="notif-rule-event-pattern"
+                                    value={values.eventName?.value ?? ''}
+                                    onChange={handleEventNameChange}
+                                    placeholder=".*"
+                                    error={!!errors.eventNamePattern}
+                                    errorMessage={errors.eventNamePattern || undefined}
+                                    disabled={isSubmitting}
+                                    data-field="eventNamePattern"
+                                />
+                                <div className="notification-rule-form__label-row">
+                                    <Switch
+                                        checked={values.eventName?.negate ?? false}
+                                        onCheckedChange={handleEventNameNegateChange}
+                                        disabled={isSubmitting}
+                                        aria-label="Negate event name pattern"
+                                    />
+                                    <span className="notification-rule-form__help">Negate</span>
+                                </div>
+                            </div>
+                        )}
 
                         <div className="notification-rule-form__field">
                             <div className="notification-rule-form__label-row">

@@ -8,7 +8,8 @@ import type {
 } from '@/hooks/useQualityTierLists';
 
 import type { Criterion } from './TierForm';
-import { isSetOperator } from './criterionOperators';
+import { isSetOperator, isUnaryOperator } from './criterionOperators';
+import { criterionSetValues } from './criteriaEditorUtils';
 import type { ExclusionDraft } from './RulesEditor';
 import { normalizeExclusions } from './rulesEditorUtils';
 
@@ -64,11 +65,20 @@ function mapOperator(op: CriteriaValueOperator | undefined): Criterion['operator
     return operatorNames[op] ?? op;
 }
 
-function splitSetValues(value: string): string[] {
-    return value
-        .split(',')
-        .map((part) => part.trim())
-        .filter((part) => part !== '');
+function mapCriterionToApi(criterion: Criterion): StringPropertyCriterion {
+    const { operator, value, negate } = criterion;
+    const mapped: StringPropertyCriterion = {
+        operator: operatorValues[operator] ?? (operator as CriteriaValueOperator),
+    };
+    if (negate !== undefined) {
+        mapped.negate = negate;
+    }
+    if (isSetOperator(operator)) {
+        mapped.values = criterionSetValues(criterion);
+    } else if (!isUnaryOperator(operator)) {
+        mapped.value = value;
+    }
+    return mapped;
 }
 
 export function mapCriteriaToApi(criteria: Criterion[]): QualityTierCriteria {
@@ -85,10 +95,7 @@ export function mapCriteriaToApi(criteria: Criterion[]): QualityTierCriteria {
             items = {};
         }
 
-        const operator: CriteriaValueOperator = operatorValues[c.operator] ?? (c.operator as CriteriaValueOperator);
-        items[c.field] = isSetOperator(c.operator)
-            ? { operator, values: splitSetValues(c.value) }
-            : { operator, value: c.value };
+        items[c.field] = mapCriterionToApi(c);
     }
 
     and.push({ items });
@@ -110,30 +117,25 @@ export function mapCriteriaToDisplay(criteria: QualityTierCriteria, tierId: stri
         }
 
         for (const [field, criterion] of Object.entries(dict.items)) {
-            const op = mapOperator(criterion.operator);
-
-            if (isSetOperator(op)) {
-                result.push({
-                    id: `${tierId}-c-${index++}`,
-                    field,
-                    operator: op,
-                    value: (criterion.values ?? []).join(', '),
-                });
-            } else if (criterion.values && criterion.values.length > 0) {
-                for (const v of criterion.values) {
-                    result.push({
-                        id: `${tierId}-c-${index++}`,
-                        field,
-                        operator: op,
-                        value: v,
-                    });
-                }
+            const operator = mapOperator(criterion.operator);
+            const storedSetValues = isSetOperator(operator) ? (criterion.values ?? []) : undefined;
+            let values: string[];
+            if (isUnaryOperator(operator)) {
+                values = [''];
+            } else if (storedSetValues) {
+                values = [storedSetValues.join(', ')];
             } else {
+                values = criterion.values?.length ? criterion.values : [criterion.value ?? ''];
+            }
+
+            for (const value of values) {
                 result.push({
                     id: `${tierId}-c-${index++}`,
                     field,
-                    operator: op,
-                    value: criterion.value ?? '',
+                    operator,
+                    negate: criterion.negate,
+                    storedSetValues,
+                    value,
                 });
             }
         }
@@ -302,6 +304,10 @@ export function mapTierListToDisplay(apiTierList: ApiQualityTierList): TierListD
 
 export function formatOperator(operator: Criterion['operator']): string {
     switch (operator) {
+        case 'IsNull':
+            return 'is empty';
+        case 'IsNotNull':
+            return 'is not empty';
         case 'Equals':
             return '=';
         case 'NotEquals':
