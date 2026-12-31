@@ -4,7 +4,9 @@
 
 A download client integration lets Magpie hand a [release](../../using/search-and-download.md) to an [external download client](../../administration/storage-and-services.md#service-roles) and follow the transfer. You write one to support a client protocol Magpie does not already speak. Implement `IDownloadClientIntegration`, with a `ProviderType`, the `SupportedProtocols` it handles, and a [`SettingsSchema`](settings.md). `DisplayName` defaults to `ProviderType`.
 
-Magpie sends a release only to a configured client whose integration lists the release's `Protocol` in `SupportedProtocols`, ignoring case. It tries enabled clients that are not `Unhealthy`, in order of priority and then name. Once a client accepts a release, the external download ID it returns is how Magpie follows the transfer and later asks to pause or remove it.
+Magpie sends a release only to an enabled client that is not `Unhealthy` and lists the release's `Protocol` in `SupportedProtocols`, ignoring case. For each source it prefers the client with the fewest unfinished Magpie transfers, including queued, paused and stalled transfers and grabs in progress. Completed transfers, including those still seeding, do not count. Ties go to the least recently selected client in this instance, with priority and name determining the initial order.
+
+If a client rejects the grab, Magpie can try another eligible client. If the outcome is unknown, it stops to avoid duplicate downloads. Once a client accepts a release, Magpie follows the transfer by its external download ID. Balancing does not move existing downloads.
 
 ## Submission and polling
 

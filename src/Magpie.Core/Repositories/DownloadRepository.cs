@@ -57,6 +57,20 @@ internal sealed class DownloadRepository(
     private readonly TimeProvider _time = timeProvider;
 
     /// <inheritdoc />
+    public async Task<IReadOnlyDictionary<Guid, int>> CountClientTransfersAsync(
+        CancellationToken cancellationToken = default) =>
+        await context.Downloads
+            .Where(d => d.ClientRemovedAt == null && d.DateCompleted == null &&
+                (d.Status == DownloadStatus.Grabbed || d.Status == DownloadStatus.Queued ||
+                 d.Status == DownloadStatus.Downloading || d.Status == DownloadStatus.Stalled ||
+                 d.Status == DownloadStatus.Paused))
+            .Select(d => new { d.DownloadClientId, d.ExternalId })
+            .Distinct()
+            .GroupBy(d => d.DownloadClientId)
+            .Select(group => new { ClientId = group.Key, Count = group.Count() })
+            .ToDictionaryAsync(row => row.ClientId, row => row.Count, cancellationToken).ConfigureAwait(false);
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<Download>> ListTransferAttemptsAsync(
         Guid id,
         CancellationToken cancellationToken = default)
@@ -2354,7 +2368,9 @@ internal sealed class DownloadRepository(
                             Operation = "DownloadCleanup",
                             EntityId = downloadId.ToString(),
                             EntityType = nameof(Download),
-                            Detail = $"Removed {title} from {clientName} during cleanup because {trigger}.",
+                            Detail = trigger == "no-client-entry"
+                                ? $"Cleanup found no client entry for {title} on {clientName}."
+                                : $"Removed {title} from {clientName} during cleanup because {trigger}.",
                             Timestamp = now,
                             UserId = userId,
                             CorrelationId = correlationId

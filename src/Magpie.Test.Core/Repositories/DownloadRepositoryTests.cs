@@ -131,6 +131,41 @@ public sealed class DownloadRepositoryTests
     }
 
     [Test]
+    public async Task CountClientTransfersAsync_CountsDistinctUnfinishedTransfers_WhenHistoryIsPresent()
+    {
+        foreach (var status in Enum.GetValues<DownloadStatus>())
+        {
+            _context.Downloads.Add(new Download
+            {
+                DownloadClientId = _downloadClientId,
+                ExternalId = status.ToString(),
+                Title = status.ToString(),
+                Status = status,
+                HeldByPolicy = status == DownloadStatus.Imported
+            });
+        }
+
+        foreach (var id in new[] { "Downloading", "removed", "completed" })
+        {
+            _context.Downloads.Add(new Download
+            {
+                DownloadClientId = _downloadClientId,
+                ExternalId = id,
+                Title = id,
+                Status = DownloadStatus.Downloading,
+                ClientRemovedAt = id == "removed" ? DateTime.UtcNow : null,
+                DateCompleted = id == "completed" ? DateTime.UtcNow : null
+            });
+        }
+
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+
+        var counts = await _subject.CountClientTransfersAsync().ConfigureAwait(false);
+
+        Assert.That(counts[_downloadClientId], Is.EqualTo(5));
+    }
+
+    [Test]
     public async Task UpdateRefreshedStatusAsync_DefersStatusEvent_WhenTheOuterTransactionIsOpen()
     {
         // Arrange

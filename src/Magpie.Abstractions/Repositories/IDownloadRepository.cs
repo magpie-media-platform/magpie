@@ -28,6 +28,11 @@ public interface IDownloadRepository :
     Task LockAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Counts unfinished client transfers once per external id, excluding completed and removed entries.
+    /// </summary>
+    Task<IReadOnlyDictionary<Guid, int>> CountClientTransfersAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Lists attempts that refer to the same client transfer as a download, ordered by id.
     /// </summary>
     /// <param name="id">The id of the download whose client transfer to match</param>

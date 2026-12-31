@@ -411,6 +411,7 @@ public sealed class ReleaseServiceTests
                 _acquisitionDownloadScopes.Object,
                 _acquisitionDownloadRepository.Object,
                 new ReleaseBlockList(_acquisitionDownloadRepository.Object),
+                new DownloadClientBalancer(),
                 Mock.Of<ISettingsRepository>(),
                 _acquisitionDownloadClients.Object,
                 [integration.Object],
@@ -731,6 +732,7 @@ public sealed class ReleaseServiceTests
                 Mock.Of<IDownloadScopeRepository>(),
                 _packSelectionDownloadRepository.Object,
                 new ReleaseBlockList(_packSelectionDownloadRepository.Object),
+                new DownloadClientBalancer(),
                 Mock.Of<ISettingsRepository>(),
                 Mock.Of<IDownloadClientRepository>(),
                 [],
@@ -1100,6 +1102,7 @@ public sealed class ReleaseServiceTests
                 Mock.Of<IDownloadScopeRepository>(),
                 _selectionDownloadRepository.Object,
                 new ReleaseBlockList(_selectionDownloadRepository.Object),
+                new DownloadClientBalancer(),
                 _selectionSettings.Object,
                 Mock.Of<IDownloadClientRepository>(),
                 [],
@@ -1237,6 +1240,7 @@ public sealed class ReleaseServiceTests
                 Mock.Of<IDownloadScopeRepository>(),
                 _viewDownloadRepository.Object,
                 new ReleaseBlockList(_viewDownloadRepository.Object),
+                new DownloadClientBalancer(),
                 Mock.Of<ISettingsRepository>(),
                 Mock.Of<IDownloadClientRepository>(),
                 [],
@@ -1750,6 +1754,30 @@ public sealed class ReleaseServiceTests
                 r => r.CreateAsync(It.IsAny<Download>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()),
                 Times.Never);
         }
+    }
+
+    [Test]
+    public async Task AcquireAsync_PrefersLessBusyClient_WhenPrimaryHasMoreTransfers()
+    {
+        _acquisitionDownloadRepository.Setup(r => r.CountClientTransfersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, int> { [_acquisitionClientOneId] = 4 });
+        _acquisitionDownloadService
+            .Setup(s => s.GrabAsync(
+                It.IsAny<Release>(),
+                It.IsAny<DownloadClient>(),
+                It.IsAny<IReadOnlyDictionary<string, string>>(),
+                It.IsAny<ReleaseGrabContext?>(),
+                It.IsAny<bool>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(GrabResult.FromSuccess(new DownloadInfo
+            {
+                ExternalId = "balanced",
+                Status = DownloadStatus.Grabbed
+            }));
+
+        var download = await _acquisitionSubject.AcquireAsync(_acquisitionReleaseId, null).ConfigureAwait(false);
+
+        Assert.That(download!.DownloadClientId, Is.EqualTo(_acquisitionClientTwoId));
     }
 
     [Test]

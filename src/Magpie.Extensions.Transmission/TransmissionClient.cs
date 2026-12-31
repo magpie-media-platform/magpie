@@ -165,7 +165,8 @@ internal sealed class TransmissionClient(
                 fields = new[] { "hashString", "status", "error" }
             },
             cancellationToken).ConfigureAwait(false);
-        foreach (var torrent in result.GetProperty("torrents").EnumerateArray())
+        var torrents = result.GetProperty("torrents");
+        foreach (var torrent in torrents.EnumerateArray())
         {
             if (string.Equals(torrent.GetProperty("hashString").GetString(), hash, StringComparison.OrdinalIgnoreCase))
             {
@@ -173,7 +174,9 @@ internal sealed class TransmissionClient(
             }
         }
 
-        return null;
+        return torrents.GetArrayLength() == 0
+            ? null
+            : throw new JsonException("Transmission returned a different torrent.");
     }
 
     private async Task<JsonElement> SendAsync(

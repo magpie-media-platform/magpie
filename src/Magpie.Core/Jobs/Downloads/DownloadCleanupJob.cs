@@ -198,7 +198,7 @@ internal sealed class DownloadCleanupJob(
                 continue;
             }
 
-            if (!clientConfirmed)
+            if (!clientConfirmed && !integration.ReportsMissingDownloads)
             {
                 logger.LogWarning(
                     "Download client {ClientName} did not confirm removal of download {DownloadId} ({ExternalId})," +
@@ -207,6 +207,11 @@ internal sealed class DownloadCleanupJob(
                     candidate.DownloadId,
                     candidate.ExternalId);
                 continue;
+            }
+
+            if (!clientConfirmed)
+            {
+                trigger = "no-client-entry";
             }
 
             await StampRemovedAsync(candidate, now, userId, correlationId, trigger, cancellationToken)

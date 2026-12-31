@@ -38,6 +38,7 @@ internal sealed class ReleaseService(
     IDownloadScopeRepository downloadScopeRepository,
     IDownloadRepository downloadRepository,
     ReleaseBlockList releaseBlockList,
+    DownloadClientBalancer balancer,
     ISettingsRepository settingsRepository,
     IDownloadClientRepository downloadClientRepository,
     IEnumerable<IDownloadClientIntegration> downloadClientIntegrations,
@@ -741,14 +742,11 @@ internal sealed class ReleaseService(
         }
 
         var eligible = sourceCandidates
-            .SelectMany(source => enabledClients.Select(client =>
-                downloadClientIntegrations.LastOrDefault(
-                    candidate => string.Equals(candidate.ProviderType, client.ProviderType, StringComparison.Ordinal))
-                    is { } integration &&
-                    integration.SupportedProtocols.Contains(source.Release.Protocol, StringComparer.OrdinalIgnoreCase)
-                    ? (source.Release, source.Source, Client: client)
-                    : default))
-            .Where(attempt => attempt.Client is not null)
+            .Select(source => (source.Release, source.Source, Clients: enabledClients.Where(client =>
+                downloadClientIntegrations.LastOrDefault(candidate => candidate.ProviderType == client.ProviderType)
+                    ?.SupportedProtocols.Contains(source.Release.Protocol, StringComparer.OrdinalIgnoreCase) == true)
+                .ToList()))
+            .Where(attempt => attempt.Clients.Count > 0)
             .ToList();
 
         if (eligible.Count == 0)
@@ -774,13 +772,26 @@ internal sealed class ReleaseService(
         var taintedClientIds = new HashSet<Guid>();
         var ambiguousDispatch = false;
         var allRejectionsTransient = true;
-        for (var i = 0; i < eligible.Count; i++)
+        IReadOnlyDictionary<Guid, int>? loads = null;
+        var sourceIndex = 0;
+        while (sourceIndex < eligible.Count)
         {
-            var (sourceRelease, source, downloadClient) = eligible[i];
-            if (taintedClientIds.Contains(downloadClient.Id))
+            var (sourceRelease, source, clients) = eligible[sourceIndex];
+            clients.RemoveAll(client => taintedClientIds.Contains(client.Id));
+            if (clients.Count == 0)
             {
+                sourceIndex++;
                 continue;
             }
+
+            if (clients.Count > 1)
+            {
+                loads ??= await downloadRepository.CountClientTransfersAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            using var reservation = balancer.Reserve(clients, loads);
+            var downloadClient = reservation.Client;
+            clients.Remove(downloadClient);
 
             lastClientId = downloadClient.Id;
             lastSourceId = source?.Id;

@@ -33,6 +33,8 @@ internal abstract class TorrentDownloadClientIntegration<TSettings>(
 
     public IEnumerable<string> SupportedProtocols => ["torrent"];
 
+    public bool ReportsMissingDownloads => true;
+
     public abstract IReadOnlyList<SettingSchemaDefinition> SettingsSchema { get; }
 
     protected abstract TSettings ParseSettings(IReadOnlyDictionary<string, string> settings);

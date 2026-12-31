@@ -113,6 +113,7 @@ public static class MagpieCoreServiceCollectionExtensions
         services.AddScoped<IDiagnosticsService, DiagnosticsService>();
         services.AddScoped<IDownloadService, DownloadService>();
         services.AddScoped<ReleaseBlockList>();
+        services.AddSingleton<DownloadClientBalancer>();
         services.AddScoped<IReleaseService, ReleaseService>();
         services.AddScoped<IReleaseEvaluationService, ReleaseEvaluationService>();
         services.AddScoped<IReleaseSearchService, ReleaseSearchService>();
