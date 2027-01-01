@@ -30,10 +30,21 @@ namespace Magpie.Test.Core.Content;
 [TestFixture]
 public sealed class ContentServiceTests
 {
-    [TestCase(false, 1, 0)]
-    [TestCase(true, 0, 1)]
-    public async Task DeleteAsync_CompletesCleanup_WhenTheRequestIsCancelledAfterTheRowDelete(
-        bool bulk, int singleDeleteCalls, int bulkDeleteCalls)
+    private Mock<ITransactionManager> _transactions = null!;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _transactions = new Mock<ITransactionManager>();
+        _transactions.Setup(manager => manager.ExecuteWithTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task<IReadOnlyList<Guid>>>>(), It.IsAny<CancellationToken>()))
+            .Returns((Func<CancellationToken, Task<IReadOnlyList<Guid>>> operation, CancellationToken token) =>
+                operation(token));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task DeleteAsync_CompletesCleanup_WhenTheRequestIsCancelledAfterTheRowDelete(bool bulk)
     {
         // Arrange
         using var cancellation = new CancellationTokenSource();
@@ -61,10 +72,6 @@ public sealed class ContentServiceTests
                 contentId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
             .Callback(cancellation.Cancel)
             .ReturnsAsync([contentId]);
-        hierarchyItems.Setup(repository => repository.BulkDeleteAsync(
-                It.IsAny<BulkAction<ContentHierarchyItemCriteria>>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .Callback(cancellation.Cancel)
-            .ReturnsAsync((new BulkResult { Count = 1 }, (IReadOnlyList<Guid>)[contentId]));
         var downloads = new Mock<IDownloadRepository> { CallBase = true };
         downloads.Setup(repository => repository.ListClientResidentByContentItemsAsync(
                 It.IsAny<IReadOnlyList<Guid>>(), It.IsAny<CancellationToken>()))
@@ -79,7 +86,7 @@ public sealed class ContentServiceTests
             hierarchyItems.Object, Mock.Of<IContentRepository>(), Mock.Of<IAuditRecordRepository>(),
             Mock.Of<IRootFolderRepository>(), Mock.Of<IQualityTierListRepository>(),
             Mock.Of<IMetadataContainerRepository>(), [], downloads.Object, clients.Object, [integration.Object],
-            Mock.Of<ITransactionManager>(), Mock.Of<IContentTypeRegistry>(), contentFiles.Object,
+            _transactions.Object, Mock.Of<IContentTypeRegistry>(), contentFiles.Object,
             TimeProvider.System, NullLogger<ContentService>.Instance);
 
         // Act
@@ -98,10 +105,7 @@ public sealed class ContentServiceTests
         {
             Assert.That(cancellation.IsCancellationRequested, Is.True);
             hierarchyItems.Verify(repository => repository.DeleteSubtreeAsync(
-                contentId, null, CancellationToken.None), Times.Exactly(singleDeleteCalls));
-            hierarchyItems.Verify(repository => repository.BulkDeleteAsync(
-                It.IsAny<BulkAction<ContentHierarchyItemCriteria>>(), null, CancellationToken.None),
-                Times.Exactly(bulkDeleteCalls));
+                contentId, null, CancellationToken.None), Times.Once);
             clients.Verify(repository => repository.GetByIdAsync(clientId, CancellationToken.None), Times.Once);
             integration.Verify(provider => provider.RemoveDownloadAsync(
                 "download", true, It.IsAny<IReadOnlyDictionary<string, string>>(), CancellationToken.None), Times.Once);
@@ -112,7 +116,7 @@ public sealed class ContentServiceTests
     }
 
     [Test]
-    public async Task BulkDeleteAsync_KeepsSurvivingDownloads_WhenTheFilterChangesOrADownloadIsShared()
+    public async Task BulkDeleteAsync_KeepsSurvivingDownloads_WhenAnItemSurvivesOrADownloadIsShared()
     {
         // Arrange
         var removedId = Guid.NewGuid();
@@ -157,9 +161,12 @@ public sealed class ContentServiceTests
             .ReturnsAsync(removed);
         hierarchyItems.Setup(repository => repository.GetByIdAsync(survivingId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(surviving);
-        hierarchyItems.Setup(repository => repository.BulkDeleteAsync(
-                It.IsAny<BulkAction<ContentHierarchyItemCriteria>>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((new BulkResult { Count = 1 }, (IReadOnlyList<Guid>)[removedId]));
+        hierarchyItems.Setup(repository => repository.DeleteSubtreeAsync(
+                removedId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([removedId]);
+        hierarchyItems.Setup(repository => repository.DeleteSubtreeAsync(
+                survivingId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
         var downloads = new Mock<IDownloadRepository> { CallBase = true };
         downloads.Setup(repository => repository.ListClientResidentByContentItemsAsync(
                 It.IsAny<IReadOnlyList<Guid>>(), It.IsAny<CancellationToken>()))
@@ -174,7 +181,7 @@ public sealed class ContentServiceTests
             hierarchyItems.Object, Mock.Of<IContentRepository>(), Mock.Of<IAuditRecordRepository>(),
             Mock.Of<IRootFolderRepository>(), Mock.Of<IQualityTierListRepository>(),
             Mock.Of<IMetadataContainerRepository>(), [], downloads.Object, clients.Object, [integration.Object],
-            Mock.Of<ITransactionManager>(), Mock.Of<IContentTypeRegistry>(), contentFiles.Object,
+            _transactions.Object, Mock.Of<IContentTypeRegistry>(), contentFiles.Object,
             TimeProvider.System, NullLogger<ContentService>.Instance);
 
         // Act
@@ -233,6 +240,9 @@ public sealed class ContentServiceTests
                 It.IsAny<Guid?>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync((new BulkResult { Count = 1 }, (IReadOnlyList<Guid>)[contentId]));
+        hierarchyItems.Setup(repository => repository.DeleteSubtreeAsync(
+                contentId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([contentId]);
         var contentFiles = new Mock<IContentFileService>();
         var downloads = new Mock<IDownloadRepository> { CallBase = true };
         downloads.Setup(repository => repository.ListClientResidentByContentItemsAsync(
@@ -250,7 +260,7 @@ public sealed class ContentServiceTests
             downloads.Object,
             Mock.Of<IDownloadClientRepository>(),
             [],
-            Mock.Of<ITransactionManager>(),
+            _transactions.Object,
             Mock.Of<IContentTypeRegistry>(),
             contentFiles.Object,
             TimeProvider.System,
@@ -703,7 +713,7 @@ public sealed class ContentServiceTests
             Mock.Of<IDownloadRepository>(),
             Mock.Of<IDownloadClientRepository>(),
             [],
-            Mock.Of<ITransactionManager>(),
+            _transactions.Object,
             Mock.Of<IContentTypeRegistry>(),
             contentFiles.Object,
             TimeProvider.System,
@@ -759,11 +769,12 @@ public sealed class ContentServiceTests
                 null,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(new PagedList<ContentHierarchyItem>());
-        hierarchyItems.Setup(repository => repository.BulkDeleteAsync(
-                It.IsAny<BulkAction<ContentHierarchyItemCriteria>>(),
-                It.IsAny<Guid?>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync((new BulkResult { Count = 1 }, (IReadOnlyList<Guid>)[removedId]));
+        hierarchyItems.Setup(repository => repository.DeleteSubtreeAsync(
+                removedId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([removedId]);
+        hierarchyItems.Setup(repository => repository.DeleteSubtreeAsync(
+                keptId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
         var contentFiles = new Mock<IContentFileService>();
         var subject = new ContentService(
             hierarchyItems.Object,
@@ -776,7 +787,7 @@ public sealed class ContentServiceTests
             Mock.Of<IDownloadRepository>(),
             Mock.Of<IDownloadClientRepository>(),
             [],
-            Mock.Of<ITransactionManager>(),
+            _transactions.Object,
             Mock.Of<IContentTypeRegistry>(),
             contentFiles.Object,
             TimeProvider.System,
@@ -800,7 +811,7 @@ public sealed class ContentServiceTests
     }
 
     [Test]
-    public void BulkDeleteAsync_KeepsTheFiles_WhenTheRowDeleteFails()
+    public async Task BulkDeleteAsync_KeepsTheFilesAndReportsTheItem_WhenTheRowDeleteFails()
     {
         // Arrange
         var contentId = Guid.NewGuid();
@@ -829,11 +840,9 @@ public sealed class ContentServiceTests
                 null,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(new PagedList<ContentHierarchyItem>());
-        hierarchyItems.Setup(repository => repository.BulkDeleteAsync(
-                It.IsAny<BulkAction<ContentHierarchyItemCriteria>>(),
-                It.IsAny<Guid?>(),
-                It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new InvalidOperationException("The bulk delete failed."));
+        hierarchyItems.Setup(repository => repository.DeleteSubtreeAsync(
+                contentId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("The delete failed."));
         var contentFiles = new Mock<IContentFileService>();
         var downloads = new Mock<IDownloadRepository> { CallBase = true };
         downloads.Setup(repository => repository.ListClientResidentByContentItemsAsync(
@@ -851,23 +860,103 @@ public sealed class ContentServiceTests
             downloads.Object,
             Mock.Of<IDownloadClientRepository>(),
             [],
-            Mock.Of<ITransactionManager>(),
+            _transactions.Object,
             Mock.Of<IContentTypeRegistry>(),
             contentFiles.Object,
             TimeProvider.System,
             NullLogger<ContentService>.Instance);
 
         // Act
-        var exception = Assert.ThrowsAsync<InvalidOperationException>(
-            () => subject.BulkDeleteAsync(new() { Ids = [contentId] }, true, null));
+        var result = await subject.BulkDeleteAsync(new() { Ids = [contentId] }, true, null).ConfigureAwait(false);
 
         // Assert
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(exception!.Message, Is.EqualTo("The bulk delete failed."));
+            Assert.That(result.Count, Is.Zero);
+            Assert.That(result.Error, Does.Contain("Movie"));
             contentFiles.Verify(service => service.DeleteFilesAsync(
                 It.IsAny<IReadOnlyList<ContentHierarchyItem>>(),
                 It.IsAny<CancellationToken>()), Times.Never);
+        }
+    }
+
+    [Test]
+    public async Task BulkDeleteAsync_DeletesTheOtherItemsAndReportsTheKeptItem_WhenAFileCannotBeDeleted()
+    {
+        // Arrange
+        var clientId = Guid.NewGuid();
+        var hierarchyItems = new Mock<IContentHierarchyItemRepository> { CallBase = true };
+        hierarchyItems.Setup(repository => repository.QueryAsync(
+                It.IsAny<ContentHierarchyItemCriteria>(), It.IsAny<PagingParameter>(), null,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedList<ContentHierarchyItem>());
+        var items = new List<ContentHierarchyItem>();
+        var clientDownloads = new List<Download>();
+        foreach (var name in new[] { "First", "Locked", "Last" })
+        {
+            var id = Guid.NewGuid();
+            var item = new ContentHierarchyItem
+            {
+                Id = id,
+                ContentType = "movies",
+                Level = "movie",
+                Slug = name,
+                Name = name,
+                ContentItem = new() { Id = Guid.NewGuid(), ContentHierarchyItemId = id }
+            };
+            var download = new Download { ExternalId = name, Title = name, DownloadClientId = clientId };
+            download.Scope.Add(new() { ContentHierarchyItemId = id });
+            items.Add(item);
+            clientDownloads.Add(download);
+            hierarchyItems.Setup(repository => repository.GetByIdAsync(id, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(item);
+            hierarchyItems.Setup(repository => repository.DeleteSubtreeAsync(
+                    id, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync([id]);
+        }
+
+        var lockedId = items[1].Id;
+        var userId = Guid.NewGuid();
+        var downloads = new Mock<IDownloadRepository> { CallBase = true };
+        downloads.Setup(repository => repository.ListClientResidentByContentItemsAsync(
+                It.IsAny<IReadOnlyList<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(clientDownloads);
+        var clients = new Mock<IDownloadClientRepository> { CallBase = true };
+        clients.Setup(repository => repository.GetByIdAsync(clientId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DownloadClient { Id = clientId, Name = "Client", ProviderType = "test" });
+        var removedDownloads = new List<string>();
+        var integration = new Mock<IDownloadClientIntegration>();
+        integration.SetupGet(provider => provider.ProviderType).Returns("test");
+        integration.Setup(provider => provider.RemoveDownloadAsync(
+                Capture.In(removedDownloads), true, It.IsAny<IReadOnlyDictionary<string, string>>(),
+                It.IsAny<CancellationToken>()));
+        var contentFiles = new Mock<IContentFileService>();
+        contentFiles.Setup(service => service.DeleteFilesAsync(
+                It.Is<IReadOnlyCollection<ContentHierarchyItem>>(files => files.Any(item => item.Id == lockedId)),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new MediaFileDeletionException("The file is in use.", new InvalidOperationException()));
+        var auditRecords = new Mock<IAuditRecordRepository>();
+        var subject = new ContentService(
+            hierarchyItems.Object, Mock.Of<IContentRepository>(), auditRecords.Object,
+            Mock.Of<IRootFolderRepository>(), Mock.Of<IQualityTierListRepository>(),
+            Mock.Of<IMetadataContainerRepository>(), [], downloads.Object, clients.Object, [integration.Object],
+            _transactions.Object, Mock.Of<IContentTypeRegistry>(), contentFiles.Object,
+            TimeProvider.System, NullLogger<ContentService>.Instance);
+
+        // Act
+        var result = await subject.BulkDeleteAsync(new() { Ids = [.. items.Select(item => item.Id)] }, true, userId)
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(2));
+            Assert.That(result.Error, Is.EqualTo("1 item was kept because deletion failed: Locked."));
+            Assert.That(removedDownloads, Is.EquivalentTo(["First", "Last"]));
+            auditRecords.Verify(repository => repository.CreateAsync(
+                It.Is<AuditRecord>(record => record.Operation == "FileDeleteFailed" &&
+                    record.EntityId == lockedId.ToString() && record.UserId == userId),
+                It.IsAny<CancellationToken>()), Times.Once);
         }
     }
 
@@ -925,7 +1014,7 @@ public sealed class ContentServiceTests
             downloads.Object,
             Mock.Of<IDownloadClientRepository>(),
             [],
-            Mock.Of<ITransactionManager>(),
+            _transactions.Object,
             Mock.Of<IContentTypeRegistry>(),
             contentFiles.Object,
             TimeProvider.System,
@@ -997,7 +1086,7 @@ public sealed class ContentServiceTests
             downloads.Object,
             Mock.Of<IDownloadClientRepository>(),
             [],
-            Mock.Of<ITransactionManager>(),
+            _transactions.Object,
             Mock.Of<IContentTypeRegistry>(),
             contentFiles.Object,
             TimeProvider.System,

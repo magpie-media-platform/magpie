@@ -270,7 +270,7 @@ export function useLibraryBulkActions({
                 deleteFromLibrary: bulkDeleteFiles,
             });
 
-            if (result.error) {
+            if (result.error && result.count === 0) {
                 toast({
                     title: 'Failed to delete items',
                     description: result.error,
@@ -281,7 +281,9 @@ export function useLibraryBulkActions({
 
             toast({
                 title: `${result.count} item${result.count !== 1 ? 's' : ''} deleted`,
-                variant: 'success',
+                ...(result.error
+                    ? { description: result.error, variant: 'warning', duration: Infinity }
+                    : { variant: 'success' }),
             });
 
             closeBulkDeleteConfirm();

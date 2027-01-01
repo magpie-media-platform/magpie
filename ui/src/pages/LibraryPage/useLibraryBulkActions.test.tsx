@@ -198,6 +198,25 @@ describe('useLibraryBulkActions', () => {
                 deleteFromLibrary: false,
             });
         });
+
+        it('shows the deleted count and the kept items until dismissed when part of the bulk delete fails', async () => {
+            const error = '3 items were kept because deletion failed: A; B; C.';
+            vi.mocked(api.apiPost).mockResolvedValue({ count: 97, error });
+            const { result } = renderBulkActions();
+
+            act(() => result.current.selection.toggleRow('content-1', true));
+            await act(async () => {
+                await result.current.actions.handleConfirmBulkDelete();
+            });
+
+            expect(mockToast).toHaveBeenCalledWith({
+                title: '97 items deleted',
+                description: error,
+                variant: 'warning',
+                duration: Infinity,
+            });
+            expect(result.current.selection.resolve()).toMatchObject({ ids: [] });
+        });
     });
 
     describe('select across pages', () => {

@@ -196,7 +196,7 @@ public sealed class ContentServicePatchValidationTests
         };
 
         // Act
-        var exception = Assert.ThrowsAsync<ArgumentException>(() => _subject.BulkDeleteAsync(action, true, null));
+        var exception = Assert.ThrowsAsync<ArgumentException>(() => _subject.BulkDeleteAsync(action, false, null));
 
         // Assert
         using (Assert.EnterMultipleScope())

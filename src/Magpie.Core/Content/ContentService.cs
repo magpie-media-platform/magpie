@@ -219,21 +219,16 @@ internal sealed class ContentService(
             .ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
-        var deletedIds = await contentHierarchyItemRepository
-            .DeleteSubtreeAsync(contentHierarchyItemId, actingUserId, CancellationToken.None)
-            .ConfigureAwait(false);
+        var deletedIds = await DeleteWithFilesAsync(item, subtree, actingUserId).ConfigureAwait(false);
         if (deletedIds.Count == 0)
         {
             return false;
         }
 
-        var removed = new HashSet<Guid>(deletedIds);
-
-        await StopClientResidentDownloadsAsync(clientResidentDownloads, removed, CancellationToken.None)
-            .ConfigureAwait(false);
-        await contentFileService
-            .DeleteFilesAsync([.. subtree.Where(entry => removed.Contains(entry.Id))], CancellationToken.None)
-            .ConfigureAwait(false);
+        await StopClientResidentDownloadsAsync(
+            clientResidentDownloads,
+            new HashSet<Guid>(deletedIds),
+            CancellationToken.None).ConfigureAwait(false);
         return true;
     }
 
@@ -415,31 +410,42 @@ internal sealed class ContentService(
             Filter = TranslateFilter(action.Filter),
         };
 
-        var removableItems = (IReadOnlyList<ContentHierarchyItem>)[];
-        var clientResidentDownloads = (IReadOnlyList<Download>)[];
-        if (deleteFromLibrary)
+        if (!deleteFromLibrary)
         {
-            removableItems = await ListSelectedSubtreesAsync(translated, cancellationToken).ConfigureAwait(false);
-            clientResidentDownloads = await ListClientResidentDownloadsAsync(removableItems, cancellationToken)
+            var (result, _) = await contentHierarchyItemRepository
+                .BulkDeleteAsync(translated, actingUserId, cancellationToken)
                 .ConfigureAwait(false);
+            return result;
         }
+
+        var selection = await ListSelectedSubtreesAsync(translated, cancellationToken).ConfigureAwait(false);
+        var clientResidentDownloads = await ListClientResidentDownloadsAsync(
+            [.. selection.SelectMany(selected => selected.Items).DistinctBy(item => item.Id)],
+            cancellationToken).ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
-        var (result, deletedIds) = await contentHierarchyItemRepository
-            .BulkDeleteAsync(translated, actingUserId, deleteFromLibrary ? CancellationToken.None : cancellationToken)
-            .ConfigureAwait(false);
-
-        if (deleteFromLibrary && deletedIds.Count > 0)
+        var count = 0;
+        var removed = new HashSet<Guid>();
+        var kept = new List<string>();
+        foreach (var (root, items) in selection)
         {
-            var removed = new HashSet<Guid>(deletedIds);
-            await StopClientResidentDownloadsAsync(clientResidentDownloads, removed, CancellationToken.None)
-                .ConfigureAwait(false);
-            await contentFileService
-                .DeleteFilesAsync([.. removableItems.Where(item => removed.Contains(item.Id))], CancellationToken.None)
-                .ConfigureAwait(false);
+            try
+            {
+                var deletedIds = await DeleteWithFilesAsync(root, items, actingUserId).ConfigureAwait(false);
+                removed.UnionWith(deletedIds);
+                count += deletedIds.Count > 0 ? 1 : 0;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "The bulk delete kept content item {ContentHierarchyItemId}", root.Id);
+                kept.Add(string.IsNullOrWhiteSpace(root.Name) ? root.Slug : root.Name);
+            }
         }
 
-        return result;
+        await StopClientResidentDownloadsAsync(clientResidentDownloads, removed, CancellationToken.None)
+            .ConfigureAwait(false);
+
+        return new() { Count = count, Error = DescribeKeptItems(kept) };
     }
 
     /// <inheritdoc />
@@ -458,7 +464,9 @@ internal sealed class ContentService(
             Ids = action.Ids,
             Filter = TranslateFilter(action.Filter),
         };
-        var items = await ListSelectedSubtreesAsync(translated, cancellationToken).ConfigureAwait(false);
+        var items = (await ListSelectedSubtreesAsync(translated, cancellationToken).ConfigureAwait(false))
+            .SelectMany(selected => selected.Items)
+            .DistinctBy(item => item.Id);
         var contents =
             from i in items
             where i.ContentItem is not null
@@ -648,6 +656,19 @@ internal sealed class ContentService(
         };
     }
 
+    private static string? DescribeKeptItems(IReadOnlyList<string> names)
+    {
+        const int maxNames = 10;
+        if (names.Count == 0)
+        {
+            return null;
+        }
+
+        var label = names.Count == 1 ? "1 item was" : $"{names.Count} items were";
+        var more = names.Count > maxNames ? $"; and {names.Count - maxNames} more" : string.Empty;
+        return $"{label} kept because deletion failed: {string.Join("; ", names.Take(maxNames))}{more}.";
+    }
+
     private ContentHierarchyItemCriteria BuildCriteria(ContentQuery query)
     {
         var baseCriteria = TranslateFilter(query.Criteria) ?? new();
@@ -819,7 +840,50 @@ internal sealed class ContentService(
         return string.IsNullOrWhiteSpace(raw) ? "pending" : raw;
     }
 
-    private async Task<IReadOnlyList<ContentHierarchyItem>> ListSelectedSubtreesAsync(
+    private async Task<IReadOnlyList<Guid>> DeleteWithFilesAsync(
+        ContentHierarchyItem root,
+        IReadOnlyList<ContentHierarchyItem> subtree,
+        Guid? actingUserId)
+    {
+        try
+        {
+            return await transactionManager.ExecuteWithTransactionAsync(
+                async ct =>
+                {
+                    var deletedIds = await contentHierarchyItemRepository
+                        .DeleteSubtreeAsync(root.Id, actingUserId, ct)
+                        .ConfigureAwait(false);
+                    if (deletedIds.Count > 0)
+                    {
+                        var removed = new HashSet<Guid>(deletedIds);
+                        await contentFileService
+                            .DeleteFilesAsync([.. subtree.Where(item => removed.Contains(item.Id))], ct)
+                            .ConfigureAwait(false);
+                    }
+
+                    return deletedIds;
+                },
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (MediaFileDeletionException ex)
+        {
+            await auditRecordRepository.CreateAsync(
+                new()
+                {
+                    Category = AuditCategories.Content,
+                    Operation = "FileDeleteFailed",
+                    EntityType = nameof(ContentHierarchyItem),
+                    EntityId = root.Id.ToString(),
+                    Detail = $"Kept content item {root.Name}. {ex.Message}",
+                    Timestamp = timeProvider.GetUtcNow().UtcDateTime,
+                    UserId = actingUserId
+                },
+                CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task<IReadOnlyList<SelectedSubtree>> ListSelectedSubtreesAsync(
         BulkAction<ContentHierarchyItemCriteria> action,
         CancellationToken cancellationToken)
     {
@@ -860,16 +924,13 @@ internal sealed class ContentService(
             }
         }
 
-        var subtree = new Dictionary<Guid, ContentHierarchyItem>();
+        var subtrees = new List<SelectedSubtree>();
         foreach (var root in roots.Values)
         {
-            foreach (var item in await ListSubtreeAsync(root, cancellationToken).ConfigureAwait(false))
-            {
-                subtree[item.Id] = item;
-            }
+            subtrees.Add(new(root, await ListSubtreeAsync(root, cancellationToken).ConfigureAwait(false)));
         }
 
-        return [.. subtree.Values];
+        return subtrees;
     }
 
     private async Task<IReadOnlyList<ContentHierarchyItem>> ListSubtreeAsync(
@@ -1968,4 +2029,6 @@ internal sealed class ContentService(
             AddPreviewChildren(child, definition.Children, nodes, providerType);
         }
     }
+
+    private sealed record SelectedSubtree(ContentHierarchyItem Root, IReadOnlyList<ContentHierarchyItem> Items);
 }

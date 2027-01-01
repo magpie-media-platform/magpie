@@ -1392,16 +1392,14 @@ public sealed class ContentFileServiceTests
         var root = _leaf with { ContentItem = rootContent };
         _files[rootPath] = 100;
         _files[descendantPath] = 100;
+        _fileSystem.Setup(fileSystem => fileSystem.DeleteFile(It.IsAny<string>()))
+            .Callback((string path) => _files.Remove(path));
 
         // Act
         await _subject.DeleteFilesAsync([root, descendant]).ConfigureAwait(false);
 
         // Assert
-        using (Assert.EnterMultipleScope())
-        {
-            _fileSystem.Verify(fileSystem => fileSystem.DeleteFile(rootPath), Times.Once);
-            _fileSystem.Verify(fileSystem => fileSystem.DeleteFile(descendantPath), Times.Once);
-        }
+        Assert.That(_files, Is.Empty);
     }
 
     [TestCase(true, 0)]
@@ -1433,7 +1431,54 @@ public sealed class ContentFileServiceTests
         await _subject.DeleteFilesAsync([_leaf with { ContentItem = contentItem }]).ConfigureAwait(false);
 
         // Assert
-        _fileSystem.Verify(fileSystem => fileSystem.DeleteFile(path), Times.Exactly(expectedDeletes));
+        _fileSystem.Verify(fileSystem => fileSystem.DeleteFile(It.IsAny<string>()), Times.Exactly(expectedDeletes));
+    }
+
+    [Test]
+    public async Task DeleteFilesAsync_DeletesTheFile_WhenTheLastItemOnlyCoversIt()
+    {
+        // Arrange
+        var path = Path.Combine(_rootFolder.Path, "S01E01-E02.mkv");
+        var content = new ContentItem { Id = Guid.NewGuid(), ContentHierarchyItemId = _leaf.Id };
+        content.CoveringMediaFiles.Add(new MediaFile
+        {
+            Id = Guid.NewGuid(),
+            ContentItemId = Guid.NewGuid(),
+            FileKind = "Video",
+            FilePath = path
+        });
+        _files[path] = 100;
+
+        // Act
+        await _subject.DeleteFilesAsync([_leaf with { ContentItem = content }]).ConfigureAwait(false);
+
+        // Assert
+        _fileSystem.Verify(fileSystem => fileSystem.DeleteFile(It.IsAny<string>()), Times.Once);
+    }
+
+    [Test]
+    public void DeleteFilesAsync_KeepsTheFile_WhenThePathCannotBeLocked()
+    {
+        // Arrange
+        var path = Path.Combine(_rootFolder.Path, "movie.mkv");
+        var content = new ContentItem { Id = Guid.NewGuid(), ContentHierarchyItemId = _leaf.Id };
+        content.MediaFiles.Add(new MediaFile
+        {
+            Id = Guid.NewGuid(),
+            ContentItemId = content.Id,
+            FileKind = "Video",
+            FilePath = path
+        });
+        _files[path] = 100;
+        _fileSystem.Setup(fileSystem => fileSystem.AcquireImportPaths(It.IsAny<IReadOnlyList<string>>()))
+            .Throws(new UnauthorizedAccessException("Access is denied."));
+
+        // Act
+        Assert.ThrowsAsync<MediaFileDeletionException>(
+            () => _subject.DeleteFilesAsync([_leaf with { ContentItem = content }]));
+
+        // Assert
+        Assert.That(_files.Keys, Is.EquivalentTo([path]));
     }
 
     [Test]
@@ -1462,7 +1507,7 @@ public sealed class ContentFileServiceTests
     }
 
     [Test]
-    public async Task DeleteFilesAsync_DeletesTheOtherFilesAndRecordsTheFailure_WhenAFileLookupFails()
+    public void DeleteFilesAsync_DeletesNothing_WhenAFileLookupFails()
     {
         // Arrange
         var failedPath = Path.Combine(_rootFolder.Path, "failed.mkv");
@@ -1489,24 +1534,15 @@ public sealed class ContentFileServiceTests
             .ThrowsAsync(new InvalidOperationException("The lookup failed."));
 
         // Act
-        await _subject.DeleteFilesAsync([_leaf with { ContentItem = content }]).ConfigureAwait(false);
+        Assert.ThrowsAsync<InvalidOperationException>(
+            () => _subject.DeleteFilesAsync([_leaf with { ContentItem = content }]));
 
         // Assert
-        using (Assert.EnterMultipleScope())
-        {
-            _fileSystem.Verify(fileSystem => fileSystem.DeleteFile(failedPath), Times.Never);
-            _fileSystem.Verify(fileSystem => fileSystem.DeleteFile(freePath), Times.Once);
-            _auditRecords.Verify(
-                repository => repository.CreateAsync(
-                    It.Is<AuditRecord>(record =>
-                        record.Operation == "FileDeleteFailed" && record.EntityId == failedFile.Id.ToString()),
-                    It.IsAny<CancellationToken>()),
-                Times.Once);
-        }
+        Assert.That(_files.Keys, Is.EquivalentTo([failedPath, freePath]));
     }
 
     [Test]
-    public async Task DeleteFilesAsync_DeletesTheOtherFilesAndRecordsTheFailure_WhenOneFileCannotBeDeleted()
+    public void DeleteFilesAsync_KeepsEveryFile_WhenAFileIsLocked()
     {
         // Arrange
         var lockedPath = Path.Combine(_rootFolder.Path, "locked.mkv");
@@ -1522,8 +1558,50 @@ public sealed class ContentFileServiceTests
             Id = Guid.NewGuid(),
             ContentItemId = content.Id,
             FileKind = "Video",
+            FilePath = freePath
+        });
+        content.MediaFiles.Add(new MediaFile
+        {
+            Id = Guid.NewGuid(),
+            ContentItemId = content.Id,
+            FileKind = "Video",
             FilePath = lockedPath
         });
+        _files[lockedPath] = 100;
+        _files[freePath] = 100;
+        _fileSystem.Setup(fileSystem => fileSystem.Move(lockedPath, It.IsAny<string>()))
+            .Throws(new IOException("The file is in use."));
+        IReadOnlyList<string> filesAtUnlock = [];
+        var pathLock = new Mock<IDisposable>();
+        pathLock.Setup(value => value.Dispose()).Callback(() => filesAtUnlock = [.. _files.Keys]);
+        _fileSystem.Setup(fileSystem => fileSystem.AcquireImportPaths(It.IsAny<IReadOnlyList<string>>()))
+            .Returns(pathLock.Object);
+
+        // Act
+        var exception = Assert.ThrowsAsync<MediaFileDeletionException>(
+            () => _subject.DeleteFilesAsync([_leaf with { ContentItem = content }]));
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exception!.Message, Is.EqualTo($"Could not delete {lockedPath}. The file is in use."));
+            Assert.That(filesAtUnlock, Is.EquivalentTo([lockedPath, freePath]));
+        }
+    }
+
+    [Test]
+    public void DeleteFilesAsync_KeepsTheRemainingFiles_WhenALaterDeleteFails()
+    {
+        // Arrange
+        var lockedPath = Path.Combine(_rootFolder.Path, "locked.mkv");
+        var freePath = Path.Combine(_rootFolder.Path, "free.mkv");
+        var deletedPath = Path.Combine(_rootFolder.Path, "deleted.mkv");
+        var content = new ContentItem
+        {
+            Id = Guid.NewGuid(),
+            ContentHierarchyItemId = _leaf.Id,
+            CreatedAt = DateTime.UtcNow
+        };
         content.MediaFiles.Add(new MediaFile
         {
             Id = Guid.NewGuid(),
@@ -1531,23 +1609,38 @@ public sealed class ContentFileServiceTests
             FileKind = "Video",
             FilePath = freePath
         });
+        content.MediaFiles.Add(new MediaFile
+        {
+            Id = Guid.NewGuid(),
+            ContentItemId = content.Id,
+            FileKind = "Video",
+            FilePath = lockedPath
+        });
+        content.MediaFiles.Add(new MediaFile
+        {
+            Id = Guid.NewGuid(),
+            ContentItemId = content.Id,
+            FileKind = "Video",
+            FilePath = deletedPath
+        });
         _files[lockedPath] = 100;
         _files[freePath] = 100;
-        _fileSystem.Setup(fileSystem => fileSystem.DeleteFile(lockedPath))
+        _files[deletedPath] = 100;
+        _fileSystem.Setup(fileSystem => fileSystem.DeleteFile(It.IsAny<string>()))
+            .Callback((string path) => _files.Remove(path));
+        _fileSystem.Setup(fileSystem => fileSystem.DeleteFile(
+                It.Is<string>(path => path.StartsWith(lockedPath, StringComparison.Ordinal))))
             .Throws(new IOException("The file is in use."));
 
         // Act
-        await _subject.DeleteFilesAsync([_leaf with { ContentItem = content }]).ConfigureAwait(false);
+        var exception = Assert.ThrowsAsync<MediaFileDeletionException>(
+            () => _subject.DeleteFilesAsync([_leaf with { ContentItem = content }]));
 
         // Assert
         using (Assert.EnterMultipleScope())
         {
-            _fileSystem.Verify(fileSystem => fileSystem.DeleteFile(freePath), Times.Once);
-            _auditRecords.Verify(
-                repository => repository.CreateAsync(
-                    It.Is<AuditRecord>(record => record.Operation == "FileDeleteFailed"),
-                    It.IsAny<CancellationToken>()),
-                Times.Once);
+            Assert.That(exception!.Message, Is.EqualTo($"Could not delete {lockedPath}. The file is in use."));
+            Assert.That(_files.Keys, Is.EquivalentTo([lockedPath, freePath]));
         }
     }
 

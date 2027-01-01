@@ -286,10 +286,11 @@ public interface IContentFileService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Deletes the files in a content hierarchy subtree.
+    /// Deletes the files of removed content hierarchy items, except the files that a remaining item still has.
     /// </summary>
-    /// <param name="items">The content hierarchy subtree</param>
+    /// <param name="items">The removed content hierarchy items</param>
     /// <param name="cancellationToken">The token that cancels the operation</param>
+    /// <exception cref="MediaFileDeletionException">A file cannot be deleted</exception>
     Task DeleteFilesAsync(
         IReadOnlyCollection<ContentHierarchyItem> items,
         CancellationToken cancellationToken = default);
