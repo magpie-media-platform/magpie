@@ -152,7 +152,8 @@ public sealed class DownloadCapacityRecoveryTests
             Level = "movie",
             MetadataContainer = new(),
             RootFolderId = root.Id,
-            EffectiveRootFolderId = root.Id
+            EffectiveRootFolderId = root.Id,
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _context.Add(otherNode);
         _context.SaveChanges();

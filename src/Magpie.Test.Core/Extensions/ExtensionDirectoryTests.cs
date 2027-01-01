@@ -75,7 +75,8 @@ public sealed class ExtensionDirectoryTests
         _alphaPackage = new MemoryStream();
         using (var archive = new ZipArchive(_alphaPackage, ZipArchiveMode.Create, leaveOpen: true))
         {
-            using var writer = new StreamWriter(archive.CreateEntry("Alpha.nuspec").Open());
+            using var writer = new StreamWriter(
+                await archive.CreateEntry("Alpha.nuspec").OpenAsync().ConfigureAwait(false));
             await writer.WriteAsync("<package><metadata><id>Alpha</id><version>2.0.0</version></metadata></package>")
                 .ConfigureAwait(false);
         }

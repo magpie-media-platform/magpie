@@ -1195,7 +1195,9 @@ internal sealed class ContentService(
                     parentId,
                     contentType,
                     definition,
-                    ToMonitoringMode(monitoring) ?? rootFolder?.DefaultMonitoring,
+                    ToMonitoringMode(monitoring) ??
+                        rootFolder?.DefaultMonitoring ??
+                        await contentHierarchyItemRepository.GetDefaultMonitoringAsync(ct).ConfigureAwait(false),
                     now,
                     userId);
                 child.RootFolderId = rootFolder?.Id;

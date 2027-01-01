@@ -7,6 +7,7 @@ using System.Text.Json;
 using Magpie.Extensions.MusicBrainz;
 using Magpie.Extensions.MusicBrainz.Mapping;
 using Magpie.Models;
+using Magpie.Models.Data;
 using Magpie.Models.Filtering;
 
 using NUnit.Framework;
@@ -22,6 +23,7 @@ public class MusicBrainzMappingTests
         // Arrange
         var contribution = new MetadataContribution
         {
+            ProviderType = "musicbrainz",
             ExternalIds =
             {
                 new ExternalId { Source = "musicbrainz", Value = "55555555-5555-4555-8555-555555555555", Ordinal = 1 },

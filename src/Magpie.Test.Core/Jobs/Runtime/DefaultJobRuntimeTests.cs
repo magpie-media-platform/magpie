@@ -179,8 +179,9 @@ public sealed class DefaultJobRuntimeTests
         // Arrange
         var heartbeat = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _executions
-            .Setup(repository => repository.GetByIdAsync(_execution.Id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(_execution);
+            .SetupSequence(repository => repository.GetByIdAsync(_execution.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(_execution)
+            .ReturnsAsync(_execution with { Status = JobExecutionStatus.Running, NodeId = NodeId });
         _executions
             .Setup(repository => repository.TouchHeartbeatAsync(_execution.Id, NodeId, It.IsAny<CancellationToken>()))
             .Callback(() => heartbeat.TrySetResult())

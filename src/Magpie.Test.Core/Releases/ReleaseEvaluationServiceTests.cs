@@ -457,6 +457,11 @@ public sealed class ReleaseEvaluationServiceTests
         _qualityTierLists.Setup(repository => repository.GetByIdAsync(newListId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new QualityTierList { Id = newListId, Name = "New tiers" });
         _show.EffectiveQualityTierListId = oldListId;
+        _show.ContentItem = new ContentItem
+        {
+            ContentHierarchyItemId = _show.Id,
+            MediaReconciledAt = DateTime.UtcNow
+        };
         await _subject.CreateEvaluationContextAsync(_show.Id).ConfigureAwait(false);
         _show.EffectiveQualityTierListId = newListId;
 

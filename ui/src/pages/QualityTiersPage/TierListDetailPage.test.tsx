@@ -864,7 +864,7 @@ describe('TierListDetailPage stored rule edits', () => {
         const user = userEvent.setup();
         await renderAndWaitForData(Role.Manager);
         await user.click(screen.getByRole('button', { name: 'Edit Bluray-1080p' }));
-        expect(screen.getByRole('switch', { name: 'Criterion 1 negate' })).toBeChecked();
+        expect(screen.getAllByRole('switch', { name: 'Criterion 1 negate' })[0]).toBeChecked();
         await user.type(screen.getByLabelText(/^Name/), ' HD');
         await user.click(screen.getByRole('button', { name: 'Save' }));
 

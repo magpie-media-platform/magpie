@@ -298,6 +298,18 @@ public sealed class ContentServiceCrossProviderHydrationTests
     }
 
     [Test]
+    public async Task HydrateFromExternalIdAsync_MonitorsTheAlbum_WhenOnlyTheSystemDefaultApplies()
+    {
+        // Act
+        var album = await _musicSubject.HydrateFromExternalIdAsync(
+            "musicbrainz", "musicbrainz", "album-id", "music", "album", _musicRootFolder.Id, null,
+            null, null, null, null).ConfigureAwait(false);
+
+        // Assert
+        Assert.That(album!.Monitoring, Is.EqualTo(MonitoringMode.Monitored));
+    }
+
+    [Test]
     public async Task HydrateFromExternalIdAsync_CreatesNothing_WhenTheProviderOmitsTheAlbum()
     {
         // Arrange

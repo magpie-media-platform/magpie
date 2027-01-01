@@ -304,10 +304,6 @@ export function mapTierListToDisplay(apiTierList: ApiQualityTierList): TierListD
 
 export function formatOperator(operator: Criterion['operator']): string {
     switch (operator) {
-        case 'IsNull':
-            return 'is empty';
-        case 'IsNotNull':
-            return 'is not empty';
         case 'Equals':
             return '=';
         case 'NotEquals':
