@@ -1364,7 +1364,8 @@ public sealed class ReleaseServiceTests
                 It.IsAny<ReleaseGrabContext?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(GrabResult.FromSuccess(new DownloadInfo
             {
-                ExternalId = "orphan", Status = DownloadStatus.Downloading
+                ExternalId = "orphan",
+                Status = DownloadStatus.Downloading
             }));
 
         // Act
@@ -3132,23 +3133,31 @@ public sealed class ReleaseServiceTests
         // Arrange
         var preferred = new Release
         {
-            Id = Guid.NewGuid(), Protocol = "usenet", Title = "Dune.2021.1080p.BluRay.x264-GRP"
+            Id = Guid.NewGuid(),
+            Protocol = "usenet",
+            Title = "Dune.2021.1080p.BluRay.x264-GRP"
         };
         preferred.Sources.Add(new ReleaseSource
         {
-            Key = "nzb", Protocol = preferred.Protocol, Title = preferred.Title
+            Key = "nzb",
+            Protocol = preferred.Protocol,
+            Title = preferred.Title
         });
         if (hasTorrentSource)
         {
             preferred.Sources.Add(new ReleaseSource
             {
-                Key = "torrent", Protocol = "TORRENT", Title = preferred.Title
+                Key = "torrent",
+                Protocol = "TORRENT",
+                Title = preferred.Title
             });
         }
 
         var fallback = new Release
         {
-            Id = Guid.NewGuid(), Protocol = "torrent", Title = "Dune.2021.720p.BluRay.x264-GRP"
+            Id = Guid.NewGuid(),
+            Protocol = "torrent",
+            Title = "Dune.2021.720p.BluRay.x264-GRP"
         };
         _selectionReleaseRepository.Setup(repository => repository.QueryAsync(
                 It.IsAny<ReleaseQuery>(), It.IsAny<PagingParameter>(),
@@ -3158,7 +3167,8 @@ public sealed class ReleaseServiceTests
                 new SettingsGroupLookupKey(null, "monitoring"), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SettingsGroup
             {
-                Name = "monitoring", Settings = { new Setting { Key = "max-spread", Value = "1" } }
+                Name = "monitoring",
+                Settings = { new Setting { Key = "max-spread", Value = "1" } }
             });
 
         // Act
@@ -3181,7 +3191,9 @@ public sealed class ReleaseServiceTests
         // Arrange
         var release = new Release
         {
-            Id = Guid.NewGuid(), Protocol = "torrent", Title = "Dune.2021.1080p.BluRay.x264-GRP"
+            Id = Guid.NewGuid(),
+            Protocol = "torrent",
+            Title = "Dune.2021.1080p.BluRay.x264-GRP"
         };
         _selectionReleaseRepository.Setup(repository => repository.QueryAsync(
                 It.IsAny<ReleaseQuery>(), It.IsAny<PagingParameter>(),
@@ -4756,7 +4768,10 @@ public sealed class ReleaseServiceTests
             .ReturnsAsync(new PagedList<Release> { Items = [first, second], TotalItems = 2 });
         var failed = new Download
         {
-            ReleaseId = first.Id, ExternalId = "old", Title = first.Title, Status = DownloadStatus.Failed
+            ReleaseId = first.Id,
+            ExternalId = "old",
+            Title = first.Title,
+            Status = DownloadStatus.Failed
         };
         _viewDownloadRepository.Setup(repository => repository.QueryAsync(
                 It.IsAny<DownloadQuery>(), It.IsAny<PagingParameter>(), It.IsAny<SortParameter?>(),

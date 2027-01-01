@@ -426,47 +426,53 @@ describe('LibraryAddPage', () => {
     it.each([
         ['movies', 'movie'],
         ['shows', 'episode'],
-    ])('BulkAdd_AddsOnlyTheSelectedResult_WhenAnotherResultInType%sAtLevel%sSharesItsId', async (contentType, level) => {
-        // Arrange
-        mockApiGetByPath({
-            rootFolders: [rootFolder('rf-movies', 'Movies', 'movies'), rootFolder('rf-shows', 'Shows', 'shows')],
-        });
-        const identity = { providerType: 'tmdb', externalIdSource: 'tmdb', externalId: '42' };
-        mockCandidateSearchResponse = candidateSearchResult([
-            { ...identity, contentType: 'shows', level: 'show', title: 'Selected show' },
-            { ...identity, contentType, level, title: 'Other item' },
-        ]);
-        vi.mocked(apiPost).mockReset().mockResolvedValueOnce('show-id');
-        const user = userEvent.setup();
-        renderLive();
+    ])(
+        'BulkAdd_AddsOnlyTheSelectedResult_WhenAnotherResultInType%sAtLevel%sSharesItsId',
+        async (contentType, level) => {
+            // Arrange
+            mockApiGetByPath({
+                rootFolders: [rootFolder('rf-movies', 'Movies', 'movies'), rootFolder('rf-shows', 'Shows', 'shows')],
+            });
+            const identity = { providerType: 'tmdb', externalIdSource: 'tmdb', externalId: '42' };
+            mockCandidateSearchResponse = candidateSearchResult([
+                { ...identity, contentType: 'shows', level: 'show', title: 'Selected show' },
+                { ...identity, contentType, level, title: 'Other item' },
+            ]);
+            vi.mocked(apiPost).mockReset().mockResolvedValueOnce('show-id');
+            const user = userEvent.setup();
+            renderLive();
 
-        // Act
-        await user.click(await screen.findByRole('checkbox', { name: 'Select Selected show' }));
+            // Act
+            await user.click(await screen.findByRole('checkbox', { name: 'Select Selected show' }));
 
-        // Assert
-        expect(resultsTable().getByRole('checkbox', { name: 'Select Other item' })).not.toBeChecked();
+            // Assert
+            expect(resultsTable().getByRole('checkbox', { name: 'Select Other item' })).not.toBeChecked();
 
-        // Act
-        await user.click(
-            within(screen.getByRole('region', { name: 'Add content selection actions' })).getByRole('button', {
-                name: 'Add',
-            }),
-        );
+            // Act
+            await user.click(
+                within(screen.getByRole('region', { name: 'Add content selection actions' })).getByRole('button', {
+                    name: 'Add',
+                }),
+            );
 
-        // Assert
-        expect(await screen.findByText('1 added, 0 failed.')).toBeInTheDocument();
-        expect(apiPost).toHaveBeenCalledTimes(1);
-        expect(apiPost).toHaveBeenCalledWith('/content/from-external-id?rootFolderId=rf-shows', {
-            providerType: 'tmdb',
-            externalIdKey: 'tmdb',
-            externalId: '42',
-            contentType: 'shows',
-            levelSlug: 'show',
-        });
-        expect(resultsTable().getByRole('link', { name: 'Selected show' })).toHaveAttribute('href', '/library/show-id');
-        expect(resultsTable().queryByRole('link', { name: 'Other item' })).not.toBeInTheDocument();
-        expect(resultsTable().getByRole('checkbox', { name: 'Select Other item' })).toBeEnabled();
-    });
+            // Assert
+            expect(await screen.findByText('1 added, 0 failed.')).toBeInTheDocument();
+            expect(apiPost).toHaveBeenCalledTimes(1);
+            expect(apiPost).toHaveBeenCalledWith('/content/from-external-id?rootFolderId=rf-shows', {
+                providerType: 'tmdb',
+                externalIdKey: 'tmdb',
+                externalId: '42',
+                contentType: 'shows',
+                levelSlug: 'show',
+            });
+            expect(resultsTable().getByRole('link', { name: 'Selected show' })).toHaveAttribute(
+                'href',
+                '/library/show-id',
+            );
+            expect(resultsTable().queryByRole('link', { name: 'Other item' })).not.toBeInTheDocument();
+            expect(resultsTable().getByRole('checkbox', { name: 'Select Other item' })).toBeEnabled();
+        },
+    );
 
     it('BulkAdd_SkipsThePendingItem_WhenAnotherItemIsAddedIndividually', async () => {
         // Arrange

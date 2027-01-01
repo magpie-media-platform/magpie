@@ -508,18 +508,26 @@ public sealed class ReleaseSearchServiceTests
             .ThrowsAsync(new HttpRequestException("Provider unavailable."));
         var stale = new Release
         {
-            Id = Guid.NewGuid(), IndexerId = _indexerId, ExternalId = "reused", Protocol = "torrent",
-            Title = "Wrong.Show", InfoUrl = new Uri("https://tracker.test/old"),
+            Id = Guid.NewGuid(),
+            IndexerId = _indexerId,
+            ExternalId = "reused",
+            Protocol = "torrent",
+            Title = "Wrong.Show",
+            InfoUrl = new Uri("https://tracker.test/old"),
             IdentityKeys = { new ReleaseIdentityKey { Authority = "btih", Value = "old" } }
         };
         var other = stale with
         {
-            Id = Guid.NewGuid(), InfoUrl = new Uri("https://tracker.test/other"),
+            Id = Guid.NewGuid(),
+            InfoUrl = new Uri("https://tracker.test/other"),
             IdentityKeys = [new ReleaseIdentityKey { Authority = "btih", Value = "other" }]
         };
         var unseen = new Release
         {
-            Id = Guid.NewGuid(), IndexerId = otherIndexerId, ExternalId = "unseen", Protocol = "torrent",
+            Id = Guid.NewGuid(),
+            IndexerId = otherIndexerId,
+            ExternalId = "unseen",
+            Protocol = "torrent",
             Title = "Unseen.Show"
         };
         var uncertain = unseen with { Id = Guid.NewGuid(), IndexerId = _indexerId, ExternalId = "unknown" };
@@ -551,7 +559,9 @@ public sealed class ReleaseSearchServiceTests
             .ReturnsAsync(new PagedList<Release> { Items = [other, stale, unseen, uncertain], TotalItems = 4 });
         var scopes = new[] { stale, other, unseen, uncertain, unmatched }.Select(release => new ReleaseScope
         {
-            Id = Guid.NewGuid(), ReleaseId = release.Id, ContentHierarchyItemId = _contentHierarchyItemId,
+            Id = Guid.NewGuid(),
+            ReleaseId = release.Id,
+            ContentHierarchyItemId = _contentHierarchyItemId,
             Status = release.Id == unmatched.Id ? ReleaseScopeStatus.Unmatched : ReleaseScopeStatus.Matched
         }).ToList();
         _releaseScopeRepository.Setup(repository => repository.QueryAsync(

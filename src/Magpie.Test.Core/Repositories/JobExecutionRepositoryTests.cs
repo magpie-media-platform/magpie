@@ -350,7 +350,7 @@ public sealed class JobExecutionRepositoryTests
             Assert.That(repeated, Is.EqualTo(second));
             Assert.That(saved, Has.Count.EqualTo(2));
             Assert.That(saved.Select(run => run.Parameters[field]),
-                Is.EquivalentTo(new[] { firstTarget.ToString("D"), secondTarget.ToString("D") }));
+                Is.EquivalentTo([firstTarget.ToString("D"), secondTarget.ToString("D")]));
             Assert.That(await _subject.TryClaimAsync(first, "worker-1").ConfigureAwait(false), Is.Not.Null);
             Assert.That(await _subject.TryClaimAsync(second, "worker-2").ConfigureAwait(false), Is.Null);
         }
