@@ -179,6 +179,12 @@ public sealed class ContentFileServiceTests
                 It.IsAny<CancellationToken>()))
             .Returns((Func<CancellationToken, Task<bool>> operation, CancellationToken cancellationToken) =>
                 operation(cancellationToken));
+        _transactionManager
+            .Setup(manager => manager.ExecuteWithTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task<DeleteContentFileResult>>>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((Func<CancellationToken, Task<DeleteContentFileResult>> operation,
+                CancellationToken cancellationToken) => operation(cancellationToken));
         _subject = new ContentFileService(
             _contentHierarchyItems.Object,
             _metadataContainers.Object,
@@ -3603,7 +3609,7 @@ public sealed class ContentFileServiceTests
     }
 
     [Test]
-    public void DeleteAsync_RecordsTheAbandonedFile_WhenTheHostFileCannotBeDeleted()
+    public void DeleteAsync_KeepsTheRecord_WhenTheHostFileCannotBeDeleted()
     {
         // Arrange
         var path = Path.Combine(_rootFolder.Path, "movie.mkv");
@@ -3654,6 +3660,20 @@ public sealed class ContentFileServiceTests
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AuditRecord { Category = "Content", Operation = "FileDeleted" });
 
+        var committed = false;
+        _transactionManager
+            .Setup(manager => manager.ExecuteWithTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task<DeleteContentFileResult>>>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(async (
+                Func<CancellationToken, Task<DeleteContentFileResult>> operation,
+                CancellationToken token) =>
+            {
+                var result = await operation(token).ConfigureAwait(false);
+                committed = true;
+                return result;
+            });
+
         // Act
         var exception = Assert.ThrowsAsync<MediaFileDeletionException>(
             async () => await _subject.DeleteAsync(_leaf.Id, mediaFile.Id, null).ConfigureAwait(false));
@@ -3662,6 +3682,7 @@ public sealed class ContentFileServiceTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(exception!.InnerException, Is.TypeOf<IOException>());
+            Assert.That(committed, Is.False);
             _auditRecords.Verify(repository => repository.CreateAsync(
                 It.Is<AuditRecord>(record =>
                     record.Operation == "FileDeleteFailed" &&

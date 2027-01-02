@@ -209,6 +209,42 @@ public sealed class DefaultJobRuntimeTests
     }
 
     [Test]
+    public async Task ExecuteAsync_CancelsTheJobAtTheNextHeartbeat_WhenTheCancellationEventWasMissed()
+    {
+        // Arrange
+        var running = _execution with { Status = JobExecutionStatus.Running, NodeId = NodeId };
+        _executions
+            .SetupSequence(repository => repository.GetByIdAsync(_execution.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(_execution)
+            .ReturnsAsync(running)
+            .ReturnsAsync(running with { Status = JobExecutionStatus.CancellationRequested });
+        var handlerCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _handler
+            .Setup(handler => handler.ExecuteAsync(It.IsAny<JobContext>(), It.IsAny<CancellationToken>()))
+            .Returns((JobContext _, CancellationToken cancellationToken) =>
+            {
+                cancellationToken.Register(() => handlerCancelled.TrySetResult());
+                _handlerEntered.TrySetResult();
+                return _handlerRelease.Task.WaitAsync(cancellationToken);
+            });
+        var run = _subject.ExecuteAsync(_execution.Id);
+        await _handlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+
+        // Act
+        _time.Advance(TimeSpan.FromSeconds(3));
+        await handlerCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        await run.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+
+        // Assert
+        _executions.Verify(
+            repository => repository.TryMarkCancellationRequestedCancelledAsync(
+                _execution.Id,
+                It.IsAny<string?>(),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Test]
     public async Task ExecuteAsync_LeavesTheExecutionQueued_WhenTheDatabaseHasUnknownMigrations()
     {
         // Arrange

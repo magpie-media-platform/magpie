@@ -688,7 +688,7 @@ internal sealed class ContentFileService(
         }
 
         using var paths = fileSystem.AcquireImportPaths([target.FilePath]);
-        return await DeleteLockedFileAsync(contentHierarchyItemId, target, null, actingUserId, cancellationToken)
+        return await DeleteFileAndRecordAsync(contentHierarchyItemId, target, null, actingUserId, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -712,7 +712,7 @@ internal sealed class ContentFileService(
         }
 
         using var paths = fileSystem.AcquireImportPaths([target.FilePath, keepFilePath]);
-        return await DeleteLockedFileAsync(planned.CurrentItemId, target, planned, actingUserId, cancellationToken)
+        return await DeleteFileAndRecordAsync(planned.CurrentItemId, target, planned, actingUserId, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -942,7 +942,7 @@ internal sealed class ContentFileService(
             cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<DeleteContentFileResult> DeleteLockedFileAsync(
+    private async Task<DeleteContentFileResult> DeleteFileAndRecordAsync(
         Guid contentHierarchyItemId,
         MediaFile target,
         MediaFileCleanupRow? planned,
@@ -950,89 +950,85 @@ internal sealed class ContentFileService(
         CancellationToken cancellationToken)
     {
         var fileExists = fileSystem.FileExists(target.FilePath);
-        var unchanged = false;
-        var removed = false;
-        var fulfillmentChanged = false;
-        await transactionManager.ExecuteWithTransactionAsync(
-            async ct =>
-            {
-                await LockFulfillmentLineageAsync(contentHierarchyItemId, ct).ConfigureAwait(false);
-                unchanged = await IsUnchangedAsync(target, ct).ConfigureAwait(false);
-                if (!unchanged)
+        try
+        {
+            return await transactionManager.ExecuteWithTransactionAsync(
+                async ct =>
                 {
-                    return;
-                }
-
-                if (planned is not null && !await IsReplacedAsync(target, planned, ct).ConfigureAwait(false))
-                {
-                    throw new InvalidOperationException(
-                        "The copy that stays has changed or does not cover every item. This file was not deleted.");
-                }
-
-                (removed, fulfillmentChanged) = await RemoveAssociationAsync(
-                    contentHierarchyItemId,
-                    target,
-                    "FileDeleted",
-                    fileExists
-                        ? $"Deleted {Path.GetFileName(target.FilePath)} from the host."
-                        : $"Removed the missing file {Path.GetFileName(target.FilePath)} from content.",
-                    completeIfAlreadyRemoved: fileExists,
-                    keepOtherItems: false,
-                    actingUserId,
-                    ct).ConfigureAwait(false);
-            },
-            cancellationToken).ConfigureAwait(false);
-        if (!unchanged)
-        {
-            return new DeleteContentFileResult();
-        }
-
-        if (!fileExists)
-        {
-            logger.LogWarning(
-                "The content service removed the row for media file {MediaFileId}, missing on disk at {FilePath}",
-                target.Id,
-                target.FilePath);
-        }
-
-        var fileDeleted = false;
-        if (fileExists)
-        {
-            try
-            {
-                fileSystem.DeleteFile(target.FilePath);
-                fileDeleted = true;
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(
-                    ex,
-                    "The content service deleted media file {MediaFileId} from the database but failed to " +
-                    "delete {FilePath} from disk",
-                    target.Id,
-                    target.FilePath);
-                await auditRecordRepository.CreateAsync(
-                    new AuditRecord
+                    await LockFulfillmentLineageAsync(contentHierarchyItemId, ct).ConfigureAwait(false);
+                    if (!await IsUnchangedAsync(target, ct).ConfigureAwait(false))
                     {
-                        Category = AuditCategories.Content,
-                        Operation = "FileDeleteFailed",
-                        EntityType = nameof(MediaFile),
-                        EntityId = target.Id.ToString(),
-                        ParentEntityId = contentHierarchyItemId.ToString(),
-                        Detail = $"Deleted the content row but could not delete {target.FilePath}.",
-                        Timestamp = timeProvider.GetUtcNow().UtcDateTime,
-                        UserId = actingUserId
-                    },
-                    cancellationToken).ConfigureAwait(false);
-                throw new MediaFileDeletionException($"Failed to delete {target.FilePath} from disk.", ex);
-            }
-        }
+                        return new DeleteContentFileResult();
+                    }
 
-        return new DeleteContentFileResult
+                    if (planned is not null && !await IsReplacedAsync(target, planned, ct).ConfigureAwait(false))
+                    {
+                        throw new InvalidOperationException(
+                            "The copy that stays has changed or does not cover every item. This file was not deleted.");
+                    }
+
+                    var (removed, fulfillmentChanged) = await RemoveAssociationAsync(
+                        contentHierarchyItemId,
+                        target,
+                        "FileDeleted",
+                        fileExists
+                            ? $"Deleted {Path.GetFileName(target.FilePath)} from the host."
+                            : $"Removed the missing file {Path.GetFileName(target.FilePath)} from content.",
+                        completeIfAlreadyRemoved: fileExists,
+                        keepOtherItems: false,
+                        actingUserId,
+                        ct).ConfigureAwait(false);
+                    if (fileExists)
+                    {
+                        DeleteFromDisk(target);
+                    }
+                    else
+                    {
+                        logger.LogWarning(
+                            "The content service removed the row for media file {MediaFileId}, missing on disk at " +
+                            "{FilePath}",
+                            target.Id,
+                            target.FilePath);
+                    }
+
+                    return new DeleteContentFileResult
+                    {
+                        Deleted = fileExists || removed,
+                        FulfillmentChanged = fulfillmentChanged
+                    };
+                },
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (MediaFileDeletionException ex)
         {
-            Deleted = fileDeleted || removed,
-            FulfillmentChanged = fulfillmentChanged
-        };
+            logger.LogError(ex, "The content service kept media file {MediaFileId}", target.Id);
+            await auditRecordRepository.CreateAsync(
+                new AuditRecord
+                {
+                    Category = AuditCategories.Content,
+                    Operation = "FileDeleteFailed",
+                    EntityType = nameof(MediaFile),
+                    EntityId = target.Id.ToString(),
+                    ParentEntityId = contentHierarchyItemId.ToString(),
+                    Detail = ex.Message,
+                    Timestamp = timeProvider.GetUtcNow().UtcDateTime,
+                    UserId = actingUserId
+                },
+                CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private void DeleteFromDisk(MediaFile file)
+    {
+        try
+        {
+            fileSystem.DeleteFile(file.FilePath);
+        }
+        catch (Exception ex)
+        {
+            throw new MediaFileDeletionException($"Could not delete {file.FilePath}. {ex.Message}", ex);
+        }
     }
 
     private async Task<bool> IsUnchangedAsync(MediaFile target, CancellationToken cancellationToken)

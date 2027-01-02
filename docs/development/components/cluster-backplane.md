@@ -44,7 +44,7 @@ The host does not recover missed signals from database state:
 - A node that misses a change to event triggers or notification rules keeps the old rules until the next change or a restart.
 - A node that misses an extension disable or uninstall event does not call that hook.
 
-Job cancellations and extension activation status are the exceptions. A node that runs jobs checks the database for cancellations every second, and each node refreshes the activation status every 30 seconds.
+Job cancellations and extension activation status are the exceptions. A running job checks for its cancellation with each heartbeat, and each node refreshes the activation status every 30 seconds.
 
 See [IClusterBackplane](../../../src/Magpie.Sdk/Extensions/IClusterBackplane.cs), [IEventListener](../../../src/Magpie.Sdk/Services/IEventListener.cs), and the [PostgreSQL](../../../src/Magpie.Data.PostgreSQL/PostgreSqlClusterBackplane.cs) and [SQL Server](../../../src/Magpie.Data.SqlServer/SqlServerClusterBackplane.cs) implementations.
 

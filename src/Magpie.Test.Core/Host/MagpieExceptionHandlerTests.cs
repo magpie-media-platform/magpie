@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
+using Magpie.Abstractions.Content;
 using Magpie.App;
 
 using Microsoft.AspNetCore.Http;
@@ -51,6 +52,26 @@ public sealed class MagpieExceptionHandlerTests
             Assert.That(httpContext.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
             Assert.That(_written?.ProblemDetails.Status, Is.EqualTo(StatusCodes.Status400BadRequest));
             Assert.That(_written?.ProblemDetails.Detail, Is.EqualTo("bad"));
+        }
+    }
+
+    [Test]
+    public async Task TryHandleAsync_ReturnsConflict_WhenAMediaFileCannotBeDeleted()
+    {
+        // Arrange
+        var httpContext = new DefaultHttpContext();
+
+        // Act
+        await _subject.TryHandleAsync(
+            httpContext,
+            new MediaFileDeletionException("The file is in use.", new InvalidOperationException()),
+            CancellationToken.None).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(httpContext.Response.StatusCode, Is.EqualTo(StatusCodes.Status409Conflict));
+            Assert.That(_written?.ProblemDetails.Detail, Is.EqualTo("The file is in use."));
         }
     }
 }

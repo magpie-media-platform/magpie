@@ -52,7 +52,7 @@ internal sealed class MediaFileReconciliationJob(
         OnDemand = true,
         SupportedTriggerModes = [JobTriggerMode.Manual, JobTriggerMode.Schedule, JobTriggerMode.Event],
         ConcurrencyScope = ConcurrencyScope.PerType,
-        CoalesceMatchingFields = [MagpieJobs.Parameters.RootFolderId, MagpieJobs.Parameters.ContentHierarchyItemId],
+        CoalesceWideningFields = [MagpieJobs.Parameters.RootFolderId, MagpieJobs.Parameters.ContentHierarchyItemId],
         LockPartitionEventContextKeys = new Dictionary<string, string>
         {
             [MagpieJobs.Parameters.RootFolderId] = MagpieEvents.Keys.RootFolderId,
@@ -117,11 +117,6 @@ internal sealed class MediaFileReconciliationJob(
             context,
             MagpieJobs.Parameters.ContentHierarchyItemId,
             MagpieEvents.Keys.ContentHierarchyItemId);
-        if (context.EventTriggerId is not null && rootId is null && targetId is null)
-        {
-            throw new ArgumentException("A media reconciliation event requires a root folder or content item.");
-        }
-
         var files = await mediaFileRepository.QueryAllAsync(
             new MediaFileQuery { ContentHierarchyItemId = targetId },
             cancellationToken: cancellationToken)

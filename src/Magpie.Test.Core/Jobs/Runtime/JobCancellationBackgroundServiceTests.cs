@@ -4,21 +4,13 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 
-using Magpie.Abstractions.Repositories;
 using Magpie.Core.Events;
 using Magpie.Core.Jobs.Runtime;
 using Magpie.Models;
-using Magpie.Models.Arguments;
-using Magpie.Models.Data;
-using Magpie.Models.Enums;
-using Magpie.Models.Paging;
 using Magpie.Sdk.Jobs;
 using Magpie.Sdk.Services;
 
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Time.Testing;
 
 using Moq;
 
@@ -37,9 +29,6 @@ public sealed class JobCancellationBackgroundServiceTests
     private List<Guid> _cancelled = null!;
     private TaskCompletionSource _listening = null!;
     private TaskCompletionSource _cancelReceived = null!;
-    private Mock<IJobExecutionRepository> _executions = null!;
-    private JobShutdownSignal _shutdownSignal = null!;
-    private FakeTimeProvider _time = null!;
     private JobCancellationBackgroundService _subject = null!;
 
     [SetUp]
@@ -49,7 +38,6 @@ public sealed class JobCancellationBackgroundServiceTests
         _cancelled = [];
         _listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _cancelReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _time = new FakeTimeProvider();
         var listener = new Mock<IEventListener>();
         listener.Setup(value => value.ReadAllAsync(It.IsAny<CancellationToken>()))
             .Returns((CancellationToken token) => _events.Reader.ReadAllAsync(token));
@@ -61,11 +49,6 @@ public sealed class JobCancellationBackgroundServiceTests
         runtime.Setup(value => value.TryCancelAsync(Capture.In(_cancelled), It.IsAny<CancellationToken>()))
             .Callback(() => _cancelReceived.TrySetResult())
             .ReturnsAsync(true);
-        _executions = new Mock<IJobExecutionRepository> { CallBase = true };
-        var services = new Mock<IServiceProvider>();
-        services.Setup(provider => provider.GetService(typeof(IJobExecutionRepository))).Returns(_executions.Object);
-        var scope = Mock.Of<IServiceScope>(value => value.ServiceProvider == services.Object);
-        _shutdownSignal = new JobShutdownSignal(Mock.Of<IHostApplicationLifetime>());
         var migration = new DatabaseMigrationState();
         migration.RecordSchemaCheck([]);
         migration.Complete();
@@ -80,11 +63,8 @@ public sealed class JobCancellationBackgroundServiceTests
                 ConfigRoot: string.Empty,
                 DataRoot: string.Empty,
                 StartedAt: DateTime.UtcNow),
-            Mock.Of<IServiceScopeFactory>(factory => factory.CreateScope() == scope),
             eventBus.Object,
-            _shutdownSignal,
             NullLogger<JobCancellationBackgroundService>.Instance,
-            _time,
             migration);
         await _subject.StartAsync(CancellationToken.None).ConfigureAwait(false);
         await _listening.Task.WaitAsync(Timeout).ConfigureAwait(false);
@@ -111,31 +91,5 @@ public sealed class JobCancellationBackgroundServiceTests
 
         // Assert
         Assert.That(_cancelled, Is.EqualTo([localId]));
-    }
-
-    [Test]
-    public async Task ExecuteAsync_CancelsARunningJob_WhenTheCancellationEventWasMissed()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-        _shutdownSignal.Outstanding[executionId] = new TaskCompletionSource();
-        _executions.Setup(repository => repository.QueryAsync(
-                It.Is<JobExecutionQuery>(query =>
-                    query.NodeId == NodeId && query.Status == JobExecutionStatus.CancellationRequested),
-                It.IsAny<PagingParameter>(),
-                It.IsAny<SortParameter?>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PagedList<JobExecution>
-            {
-                Items = [new JobExecution { Id = executionId, JobType = "test" }],
-                TotalItems = 1
-            });
-
-        // Act
-        _time.Advance(TimeSpan.FromSeconds(1));
-        await _cancelReceived.Task.WaitAsync(Timeout).ConfigureAwait(false);
-
-        // Assert
-        Assert.That(_cancelled, Is.EqualTo([executionId]));
     }
 }

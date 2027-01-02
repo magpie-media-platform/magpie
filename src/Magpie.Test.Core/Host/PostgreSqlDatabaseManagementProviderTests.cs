@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
 using System.Threading.Tasks;
 
 using Magpie.Data.PostgreSQL;
@@ -18,25 +17,6 @@ namespace Magpie.Test.Core.Host;
 [TestFixture]
 public sealed class PostgreSqlDatabaseManagementProviderTests
 {
-    [Test]
-    public void CreateRestoreDatabaseNames_UsesDistinctNamesWithinThePostgreSqlIdentifierLimit()
-    {
-        var first = PostgreSqlDatabaseManagementProvider.CreateRestoreDatabaseNames();
-        var next = PostgreSqlDatabaseManagementProvider.CreateRestoreDatabaseNames();
-        var names = new[] { first.Restore, first.Previous, next.Restore, next.Previous };
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(names, Is.Unique);
-            Assert.That(names, Does.Not.Contain("magpie_restore"));
-            Assert.That(names, Does.Not.Contain("magpie_previous"));
-            foreach (var name in names)
-            {
-                Assert.That(Encoding.UTF8.GetByteCount(name), Is.InRange(1, 63));
-            }
-        }
-    }
-
     [TestCase(false, false)]
     [TestCase(true, false)]
     [TestCase(false, true)]

@@ -157,8 +157,9 @@ public sealed class ContentFileServiceDeleteTests
         _fileSystem.Setup(system => system.FileExists(It.IsAny<string>())).Returns(true);
         var transactions = new Mock<ITransactionManager>();
         transactions.Setup(manager => manager.ExecuteWithTransactionAsync(
-                It.IsAny<Func<CancellationToken, Task>>(), It.IsAny<CancellationToken>()))
-            .Returns((Func<CancellationToken, Task> operation, CancellationToken token) => operation(token));
+                It.IsAny<Func<CancellationToken, Task<DeleteContentFileResult>>>(), It.IsAny<CancellationToken>()))
+            .Returns((Func<CancellationToken, Task<DeleteContentFileResult>> operation, CancellationToken token) =>
+                operation(token));
         _subject = new ContentFileService(
             hierarchyItems.Object,
             Mock.Of<IMetadataContainerRepository>(),

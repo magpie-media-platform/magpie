@@ -345,8 +345,13 @@ internal sealed class SabnzbdDownloadClientIntegration(
         if (queue.Queue?.Slots?.Any(s =>
             string.Equals(s.NzoId, downloadId, StringComparison.OrdinalIgnoreCase)) == true)
         {
-            return await _client.DeleteQueueJobAsync(parsed, downloadId, deleteFiles, cancellationToken)
-                .ConfigureAwait(false);
+            if (!await _client.DeleteQueueJobAsync(parsed, downloadId, deleteFiles, cancellationToken)
+                .ConfigureAwait(false))
+            {
+                throw new InvalidOperationException("SABnzbd refused to remove the job.");
+            }
+
+            return true;
         }
 
         var history = await _client.GetHistoryAsync(parsed, [downloadId], cancellationToken).ConfigureAwait(false);
@@ -365,11 +370,16 @@ internal sealed class SabnzbdDownloadClientIntegration(
 
         if (deleteFiles && job.Status == "Completed")
         {
-            return false;
+            throw new InvalidOperationException("SABnzbd cannot delete the files of a completed job.");
         }
 
-        return await _client.DeleteHistoryJobAsync(parsed, downloadId, deleteFiles, cancellationToken)
-            .ConfigureAwait(false);
+        if (!await _client.DeleteHistoryJobAsync(parsed, downloadId, deleteFiles, cancellationToken)
+            .ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("SABnzbd refused to remove the job.");
+        }
+
+        return true;
     }
 
     public async Task<bool> PauseDownloadAsync(

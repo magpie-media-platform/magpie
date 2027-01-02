@@ -88,14 +88,14 @@ An ordinary running state does not confirm a forced start. If a control response
 
 Honor `deleteFiles` in `RemoveDownloadAsync`. Magpie calls it from these actions.
 
-| Action | `deleteFiles` | If it returns `false` or throws |
+| Action | `deleteFiles` | If it throws |
 | --- | --- | --- |
-| **Stop** on the **Downloads** page | `false` | A `false` is ignored and the download is marked `Cancelled`. An exception leaves it active. |
+| **Stop** on the **Downloads** page | `false` | The download stays active. |
 | **Forget** on the **Downloads** page | Not called | Magpie deletes its own record only. |
 | **Remove** on the **Downloads** page | `true` | The removal fails and Magpie keeps the record. |
 | **Download cleanup** job | The client's **Delete files from client** setting, on by default | Magpie keeps the download and tries again on the next run. |
 
-Return false when the download was not found. If a removal response is lost, propagate the error unless the client can confirm the removal, including file deletion when it was requested. A later call that finds no task returns false, which does not by itself confirm the files are gone.
+Return false only when the download was not found, which Magpie treats as removed. Throw when the client refuses. If a removal response is lost, propagate the error unless the client can confirm the removal, including file deletion when it was requested. A later call that finds no task returns false, which does not by itself confirm the files are gone.
 
 ## Failures and repeated calls
 

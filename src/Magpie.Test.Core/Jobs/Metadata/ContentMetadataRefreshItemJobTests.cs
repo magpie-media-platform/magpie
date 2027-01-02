@@ -1283,7 +1283,7 @@ public sealed class ContentMetadataRefreshItemJobTests
                 Level = "movie",
                 Slug = "the-matrix",
                 Name = "The Matrix",
-                Settings = { [ContentService.SelectionAncestorSetting] = "true" }
+                Settings = { ["content.metadata.addedAsParent"] = "true" }
             });
         _contentRepository
             .Setup(repository => repository.TryCreateAsync(
@@ -1328,11 +1328,12 @@ public sealed class ContentMetadataRefreshItemJobTests
             Times.Never);
     }
 
-    [TestCase(JobExecutionMode.Immediate, MonitoringMode.Unmonitored)]
-    [TestCase(JobExecutionMode.Queue, MonitoringMode.Monitored)]
+    [TestCase(JobExecutionMode.Immediate, MonitoringMode.Unmonitored, 0)]
+    [TestCase(JobExecutionMode.Queue, MonitoringMode.Monitored, 1)]
     public async Task ExecuteAsync_AddsTheChildrenOfASelectionParent_WhenTheUserRefreshesOrMonitorsIt(
         JobExecutionMode executionMode,
-        MonitoringMode monitoring)
+        MonitoringMode monitoring,
+        int expectedClears)
     {
         // Arrange
         _contentRepository
@@ -1347,7 +1348,7 @@ public sealed class ContentMetadataRefreshItemJobTests
                 Slug = "the-matrix",
                 Name = "The Matrix",
                 EffectiveMonitoring = monitoring,
-                Settings = { [ContentService.SelectionAncestorSetting] = "true" }
+                Settings = { ["content.metadata.addedAsParent"] = "true" }
             });
         _contentRepository
             .Setup(repository => repository.TryCreateAsync(
@@ -1395,11 +1396,11 @@ public sealed class ContentMetadataRefreshItemJobTests
             _contentRepository.Verify(
                 repository => repository.PatchAsync(
                     It.Is<ContentHierarchyItemPatch>(patch =>
-                        patch.Id == _itemId &&
-                        patch.Settings!.Remove!.Single() == ContentService.SelectionAncestorSetting),
+                        patch.Settings != null &&
+                        patch.Settings.Remove!.Single() == "content.metadata.addedAsParent"),
                     It.IsAny<Guid?>(),
                     It.IsAny<CancellationToken>()),
-                Times.Once);
+                Times.Exactly(expectedClears));
         }
     }
 

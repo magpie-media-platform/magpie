@@ -81,24 +81,6 @@ internal sealed class JobExecutionRepository(
         return string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
-    private static bool HasSameTarget(JobExecution existing, JobExecution incoming, JobSpec spec)
-    {
-        var hasTarget = false;
-        foreach (var field in spec.CoalesceMatchingFields)
-        {
-            var existingValue = ResolveParameter(existing, spec, field);
-            var incomingValue = ResolveParameter(incoming, spec, field);
-            if (!string.Equals(existingValue, incomingValue, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            hasTarget |= existingValue is not null;
-        }
-
-        return hasTarget || existing.EventTriggerId.HasValue == incoming.EventTriggerId.HasValue;
-    }
-
     private static DateTime? ReconcileNotBeforeAt(DateTime? existing, DateTime? incoming, DateTime now)
     {
         if (existing is { } existingDeferral &&
@@ -751,20 +733,24 @@ internal sealed class JobExecutionRepository(
                 .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        var queued = matching.Where(e => e.Status == JobExecutionStatus.Queued);
-        var candidates = incoming.NotBeforeAt is { } incomingDeferral && incomingDeferral > now
-            ? queued.Where(e => e.NotBeforeAt != null && e.NotBeforeAt > now)
+        JobExecution? existing;
+        if (incoming.NotBeforeAt is { } incomingDeferral && incomingDeferral > now)
+        {
+            existing = await matching
+                .Where(e => e.Status == JobExecutionStatus.Queued && e.NotBeforeAt != null && e.NotBeforeAt > now)
                 .OrderBy(e => e.NotBeforeAt)
                 .ThenBy(e => e.CreatedAt)
-            : queued.Where(e => e.NotBeforeAt == null || e.NotBeforeAt <= now)
-                .OrderBy(e => e.CreatedAt);
-
-        jobRegistry.TryGetJobSpec(incoming.JobType, out var spec);
-        var existing = spec is { CoalesceMatchingFields.Count: > 0 }
-            ? await candidates.AsAsyncEnumerable()
-                .FirstOrDefaultAsync(candidate => HasSameTarget(candidate, incoming, spec), cancellationToken)
-                .ConfigureAwait(false)
-            : await candidates.FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+                .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            existing = await matching
+                .Where(e => e.Status == JobExecutionStatus.Queued &&
+                    (e.NotBeforeAt == null || e.NotBeforeAt <= now))
+                .OrderBy(e => e.CreatedAt)
+                .FirstOrDefaultAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         if (existing is null)
         {
@@ -772,6 +758,7 @@ internal sealed class JobExecutionRepository(
         }
 
         var reconciled = ReconcileNotBeforeAt(existing.NotBeforeAt, incoming.NotBeforeAt, now);
+        jobRegistry.TryGetJobSpec(incoming.JobType, out var spec);
         var sameTarget = string.Equals(
             ResolveParameter(existing, spec, MagpieJobs.Parameters.ContentHierarchyItemId),
             ResolveParameter(incoming, spec, MagpieJobs.Parameters.ContentHierarchyItemId),

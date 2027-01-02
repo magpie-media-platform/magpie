@@ -621,13 +621,15 @@ internal sealed class DefaultJobRuntime(
             }
 
             bool owned;
+            JobExecution? execution;
             try
             {
                 var scope = _scopeFactory.CreateAsyncScope();
                 await using var scopeHandle = scope.ConfigureAwait(false);
-                owned = await scope.ServiceProvider.GetRequiredService<IJobExecutionRepository>()
-                    .TouchHeartbeatAsync(executionId, _nodeId, cancellationToken)
+                var executions = scope.ServiceProvider.GetRequiredService<IJobExecutionRepository>();
+                owned = await executions.TouchHeartbeatAsync(executionId, _nodeId, cancellationToken)
                     .ConfigureAwait(false);
+                execution = await executions.GetByIdAsync(executionId, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -644,6 +646,13 @@ internal sealed class DefaultJobRuntime(
 
             if (owned)
             {
+                if (execution?.Status is JobExecutionStatus.CancellationRequested &&
+                    _running.TryGetValue(executionId, out var cancelled))
+                {
+                    cancelled.OperatorCancelled = true;
+                    await cancelled.Cts.CancelAsync().ConfigureAwait(false);
+                }
+
                 continue;
             }
 

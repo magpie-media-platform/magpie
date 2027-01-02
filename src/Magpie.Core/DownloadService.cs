@@ -986,10 +986,10 @@ internal sealed class DownloadService(
 
         try
         {
-            var removed = await integration
+            await integration
                 .RemoveDownloadAsync(download.ExternalId, true, client.Settings, cancellationToken)
                 .ConfigureAwait(false);
-            return removed || integration.ReportsMissingDownloads;
+            return true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

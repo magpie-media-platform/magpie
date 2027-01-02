@@ -45,8 +45,6 @@ internal sealed class ContentService(
     TimeProvider timeProvider,
     ILogger<ContentService> logger) : IContentService
 {
-    internal const string SelectionAncestorSetting = "content.metadata.selectionAncestor";
-
     public async Task<ContentItem> GetOrCreateContentItemAsync(
         Guid contentHierarchyItemId,
         DateTime now,
@@ -559,6 +557,22 @@ internal sealed class ContentService(
             if (existingRoot is not null &&
                 await HasChildrenAsync(existingRoot.Id, cancellationToken).ConfigureAwait(false))
             {
+                if (existingRoot.Settings.ContainsKey(ContentHierarchyItemSettingsKeys.AddedAsParent))
+                {
+                    await PromoteParentAsync(
+                        existingRoot,
+                        rootFolderId,
+                        ToMonitoringMode(monitoring),
+                        qualityTierListId,
+                        tags ?? [],
+                        actingUserId,
+                        cancellationToken).ConfigureAwait(false);
+                    createdHierarchyItemIds.Add(existingRoot.Id);
+                    existingRoot = await contentHierarchyItemRepository
+                        .GetByIdAsync(existingRoot.Id, cancellationToken)
+                        .ConfigureAwait(false) ?? existingRoot;
+                }
+
                 return (existingRoot, createdHierarchyItemIds);
             }
         }
@@ -1160,6 +1174,16 @@ internal sealed class ContentService(
                 }
                 else
                 {
+                    var existing = await contentHierarchyItemRepository.GetByIdAsync(result, ct).ConfigureAwait(false)
+                        ?? throw new InvalidOperationException($"Content hierarchy item {result} no longer exists.");
+                    await PromoteParentAsync(
+                        existing,
+                        rootFolder?.Id,
+                        ToMonitoringMode(monitoring),
+                        qualityTierListId,
+                        tags ?? [],
+                        userId,
+                        ct).ConfigureAwait(false);
                     logger.LogDebug(
                         "The content hierarchy item {ItemId} already exists for external id {Key}={Value}",
                         result,
@@ -1226,39 +1250,40 @@ internal sealed class ContentService(
         return await transactionManager.ExecuteWithTransactionAsync(
             async ct =>
             {
+                var now = timeProvider.GetUtcNow().UtcDateTime;
+                var definition = path[^1];
                 var existing = await FindHierarchyItemByExternalIdAsync(
                     contentType,
                     levelSlug,
                     [(externalIdKey, externalId)],
                     ct).ConfigureAwait(false);
+                var parentId = existing?.ParentId ??
+                    await EnsureAncestorsAsync(
+                        providerType,
+                        contentType,
+                        path,
+                        now,
+                        userId,
+                        createdHierarchyItemIds,
+                        ct).ConfigureAwait(false);
+                existing ??= await FindDeclaredChildAsync(parentId, contentType, definition, ct).ConfigureAwait(false);
                 if (existing is not null)
                 {
+                    var mode = ToMonitoringMode(monitoring) ??
+                        await GetDefaultMonitoringAsync(rootFolder, existing, ct).ConfigureAwait(false);
+                    await PromoteParentAsync(existing, rootFolder?.Id, mode, qualityTierListId, tags, userId, ct)
+                        .ConfigureAwait(false);
                     return existing.Id;
                 }
 
-                var now = timeProvider.GetUtcNow().UtcDateTime;
-                var parentId = await EnsureAncestorsAsync(
-                    providerType,
-                    contentType,
-                    path,
-                    now,
-                    userId,
-                    createdHierarchyItemIds,
-                    ct).ConfigureAwait(false);
-                var definition = path[^1];
-                existing = await FindDeclaredChildAsync(parentId, contentType, definition, ct).ConfigureAwait(false);
-                if (existing is not null)
-                {
-                    return existing.Id;
-                }
-
+                var parent = await contentHierarchyItemRepository.GetByIdAsync(parentId, ct).ConfigureAwait(false)
+                    ?? throw new InvalidOperationException($"Content hierarchy item {parentId} no longer exists.");
                 var child = CreateDeclaredChild(
                     parentId,
                     contentType,
                     definition,
                     ToMonitoringMode(monitoring) ??
-                        rootFolder?.DefaultMonitoring ??
-                        await contentHierarchyItemRepository.GetDefaultMonitoringAsync(ct).ConfigureAwait(false),
+                        await GetDefaultMonitoringAsync(rootFolder, parent, ct).ConfigureAwait(false),
                     now,
                     userId);
                 child.RootFolderId = rootFolder?.Id;
@@ -1332,7 +1357,7 @@ internal sealed class ContentService(
                     MonitoringMode.Unmonitored,
                     now,
                     userId);
-                ancestor.Settings[SelectionAncestorSetting] = "true";
+                ancestor.Settings[ContentHierarchyItemSettingsKeys.AddedAsParent] = "true";
                 ancestor = await EnsureDeclaredChildAsync(
                     ancestor,
                     definition,
@@ -1347,6 +1372,46 @@ internal sealed class ContentService(
         }
 
         return parentId;
+    }
+
+    private async Task<MonitoringMode> GetDefaultMonitoringAsync(
+        RootFolder? rootFolder,
+        ContentHierarchyItem item,
+        CancellationToken cancellationToken)
+    {
+        rootFolder ??= await rootFolderRepository.GetByIdAsync(item.EffectiveRootFolderId, cancellationToken)
+            .ConfigureAwait(false);
+        return rootFolder?.DefaultMonitoring ??
+            await contentHierarchyItemRepository.GetDefaultMonitoringAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task PromoteParentAsync(
+        ContentHierarchyItem item,
+        Guid? rootFolderId,
+        MonitoringMode? monitoring,
+        Guid? qualityTierListId,
+        IReadOnlyCollection<string> tags,
+        Guid? userId,
+        CancellationToken cancellationToken)
+    {
+        if (!item.Settings.ContainsKey(ContentHierarchyItemSettingsKeys.AddedAsParent))
+        {
+            return;
+        }
+
+        await contentHierarchyItemRepository.PatchAsync(
+            new ContentHierarchyItemPatch
+            {
+                Id = item.Id,
+                RootFolderId = rootFolderId is null ? null : new() { Value = rootFolderId },
+                Monitoring = new() { Value = monitoring },
+                QualityTierListId = qualityTierListId is null ? null : new() { Value = qualityTierListId },
+                PendingMetadataRefresh = new() { Value = true },
+                Settings = new() { Remove = [ContentHierarchyItemSettingsKeys.AddedAsParent] }
+            },
+            userId,
+            cancellationToken).ConfigureAwait(false);
+        await AddTagsAsync(item.Id, tags, userId, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<IReadOnlyList<ChildHierarchyDefinition>> GetHierarchyPathAsync(
@@ -1647,7 +1712,7 @@ internal sealed class ContentService(
         };
         if (ancestorName is not null)
         {
-            item.Settings[SelectionAncestorSetting] = "true";
+            item.Settings[ContentHierarchyItemSettingsKeys.AddedAsParent] = "true";
         }
 
         if (requestedViaWishlistId is not null)

@@ -37,6 +37,22 @@ public sealed class WishlistRefreshItemJobTests
     private Mock<IEventBus> _eventBus = null!;
     private IJob _subject = null!;
 
+    public static IEnumerable<TestCaseData> ExistingItems()
+    {
+        var item = new ContentHierarchyItem
+        {
+            ContentType = "movie",
+            Level = "movie",
+            Slug = "collision",
+            Name = "Collision"
+        };
+        yield return new TestCaseData(Array.Empty<ContentHierarchyItem>(), 1).SetArgDisplayNames("missing");
+        yield return new TestCaseData(new[] { item }, 0).SetArgDisplayNames("in the library");
+        yield return new TestCaseData(
+            new[] { item with { Settings = new() { ["content.metadata.addedAsParent"] = "true" } } },
+            1).SetArgDisplayNames("only added as a parent");
+    }
+
     [SetUp]
     public void SetUp()
     {
@@ -1265,11 +1281,9 @@ public sealed class WishlistRefreshItemJobTests
         }
     }
 
-    [TestCase("tv", 0, 1)]
-    [TestCase("movie", 1, 0)]
-    public async Task ExecuteAsync_HydratesMatch_WhenExternalIdExistsForContentType(
-        string existingContentType,
-        int existingCount,
+    [TestCaseSource(nameof(ExistingItems))]
+    public async Task ExecuteAsync_ChecksTheLibraryBeforeHydration_WhenASearchMatches(
+        ContentHierarchyItem[] existing,
         int expectedHydrations)
     {
         // Arrange
@@ -1334,8 +1348,8 @@ public sealed class WishlistRefreshItemJobTests
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(new PagedList<ContentHierarchyItem>
             {
-                Items = [],
-                TotalItems = existingContentType == "movie" ? existingCount : 0,
+                Items = existing,
+                TotalItems = existing.Length,
                 PageNumber = 1,
                 PageSize = 1
             });

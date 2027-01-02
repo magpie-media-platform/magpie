@@ -11,6 +11,7 @@ using Magpie.Core.Content;
 using Magpie.Core.Repositories;
 using Magpie.Data;
 using Magpie.Models;
+using Magpie.Models.Arguments;
 using Magpie.Models.Data;
 using Magpie.Models.Enums;
 using Magpie.Sdk.Content;
@@ -238,12 +239,12 @@ public sealed class ContentServiceCrossProviderHydrationTests
             Assert.That(track.EffectiveRootFolderId, Is.EqualTo(_musicRootFolder.Id));
             Assert.That(track.Monitoring, Is.EqualTo(MonitoringMode.Monitored));
             Assert.That(track.ContentItem!.RequestedViaWishlistId, Is.EqualTo(wishlistId));
-            Assert.That(track.Settings, Does.Not.ContainKey(ContentService.SelectionAncestorSetting));
+            Assert.That(track.Settings, Does.Not.ContainKey("content.metadata.addedAsParent"));
             Assert.That(
                 parents.Select(item => item.Monitoring),
                 Is.All.EqualTo(MonitoringMode.Unmonitored));
             Assert.That(
-                parents.Select(item => item.Settings.ContainsKey(ContentService.SelectionAncestorSetting)),
+                parents.Select(item => item.Settings.ContainsKey("content.metadata.addedAsParent")),
                 Is.All.True);
         }
     }
@@ -307,6 +308,77 @@ public sealed class ContentServiceCrossProviderHydrationTests
 
         // Assert
         Assert.That(album!.Monitoring, Is.EqualTo(MonitoringMode.Monitored));
+    }
+
+    [Test]
+    public async Task HydrateFromExternalIdAsync_UsesTheDefaultOfTheEffectiveRootFolder_WhenNoFolderIsGiven()
+    {
+        // Arrange
+        _musicRootFolder.DefaultMonitoring = MonitoringMode.Unmonitored;
+
+        // Act
+        var album = await _musicSubject.HydrateFromExternalIdAsync(
+            "musicbrainz", "musicbrainz", "album-id", "music", "album", null, null,
+            null, null, null, null).ConfigureAwait(false);
+
+        // Assert
+        Assert.That(album!.Monitoring, Is.EqualTo(MonitoringMode.Unmonitored));
+    }
+
+    [Test]
+    public async Task HydrateFromExternalIdAsync_AppliesTheRequest_WhenTheAlbumWasOnlyAddedAsAParent()
+    {
+        // Arrange
+        var track = await _musicSubject.HydrateFromExternalIdAsync(
+            "musicbrainz", "musicbrainz", "recording-id", "music", "track", null, true,
+            null, null, null, null).ConfigureAwait(false);
+        _context.ChangeTracker.Clear();
+
+        // Act
+        var album = await _musicSubject.HydrateFromExternalIdAsync(
+            "musicbrainz", "musicbrainz", "album-id", "music", "album", _musicRootFolder.Id, true,
+            null, null, ["wanted"], null).ConfigureAwait(false);
+
+        // Assert
+        var tagged = await _hierarchy.QueryAsync(
+            new ContentHierarchyItemCriteria { Ids = [album!.Id] },
+            new() { PageNumber = 1, PageSize = 1 },
+            sort: null).ConfigureAwait(false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(album.Id, Is.EqualTo(track!.ParentId));
+            Assert.That(album.Monitoring, Is.EqualTo(MonitoringMode.Monitored));
+            Assert.That(album.RootFolderId, Is.EqualTo(_musicRootFolder.Id));
+            Assert.That(tagged.Items.Single().Tags, Is.EqualTo(["wanted"]));
+            Assert.That(album.PendingMetadataRefresh, Is.True);
+            Assert.That(album.Settings, Does.Not.ContainKey("content.metadata.addedAsParent"));
+        }
+    }
+
+    [Test]
+    public async Task HydrateWithDescendantsFromExternalIdAsync_AppliesTheRequest_WhenTheArtistWasOnlyAddedAsAParent()
+    {
+        // Arrange
+        _registry
+            .Setup(registry => registry.GetChildLevels("music", "artist"))
+            .Returns([new() { Slug = "album", DisplayName = "Album", CustomMetadataFields = [] }]);
+        await _musicSubject.HydrateFromExternalIdAsync(
+            "musicbrainz", "musicbrainz", "album-id", "music", "album", null, true,
+            null, null, null, null).ConfigureAwait(false);
+        _context.ChangeTracker.Clear();
+
+        // Act
+        var artist = await _musicSubject.HydrateWithDescendantsFromExternalIdAsync(
+            "musicbrainz", "musicbrainz", "artist-id", "music", "artist", _musicRootFolder.Id, true,
+            null, null, null, null).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(artist!.Value.Root.Monitoring, Is.EqualTo(MonitoringMode.Monitored));
+            Assert.That(artist.Value.Root.RootFolderId, Is.EqualTo(_musicRootFolder.Id));
+            Assert.That(artist.Value.Root.Settings, Does.Not.ContainKey("content.metadata.addedAsParent"));
+        }
     }
 
     [Test]

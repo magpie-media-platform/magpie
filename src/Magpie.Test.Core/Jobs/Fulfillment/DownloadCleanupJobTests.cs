@@ -757,7 +757,6 @@ public sealed class DownloadCleanupJobTests
         bool removed = true)
     {
         // Arrange
-        _torrentIntegration.SetupGet(i => i.ReportsMissingDownloads).Returns(true);
         _torrentIntegration
             .Setup(i => i.RemoveDownloadAsync(
                 "shared-transfer",
@@ -863,14 +862,14 @@ public sealed class DownloadCleanupJobTests
         _downloadRepository
             .Setup(r => r.ListCleanupCandidatesAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync([candidate]);
-        var removeResult = false;
         _torrentIntegration
-            .Setup(i => i.RemoveDownloadAsync(
+            .SetupSequence(i => i.RemoveDownloadAsync(
                 It.IsAny<string>(),
                 It.IsAny<bool>(),
                 It.IsAny<IReadOnlyDictionary<string, string>>(),
                 It.IsAny<CancellationToken>()))
-            .Returns(() => Task.FromResult(removeResult));
+            .ThrowsAsync(new InvalidOperationException("Unavailable"))
+            .ReturnsAsync(true);
 
         // Act
         await _subject.ExecuteAsync(_jobContext).ConfigureAwait(false);
@@ -887,8 +886,6 @@ public sealed class DownloadCleanupJobTests
                 It.IsAny<Guid?>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
-
-        removeResult = true;
 
         await _subject.ExecuteAsync(_jobContext with { ExecutionId = Guid.NewGuid() }).ConfigureAwait(false);
 

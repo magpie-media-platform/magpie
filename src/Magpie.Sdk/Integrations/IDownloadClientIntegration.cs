@@ -31,11 +31,6 @@ public interface IDownloadClientIntegration
     IEnumerable<string> SupportedProtocols { get; }
 
     /// <summary>
-    /// Whether <see cref="RemoveDownloadAsync"/> returns <see langword="false"/> only for missing downloads.
-    /// </summary>
-    bool ReportsMissingDownloads => false;
-
-    /// <summary>
     /// The schema of the client settings.
     /// </summary>
     IReadOnlyList<SettingSchemaDefinition> SettingsSchema { get; }
@@ -63,7 +58,7 @@ public interface IDownloadClientIntegration
     /// <param name="settings">The settings of the configured provider</param>
     /// <param name="cancellationToken">The token that cancels the operation</param>
     /// <returns>
-    /// <see langword="true"/> when the download was removed, <see langword="false"/> when not found or refused.
+    /// <see langword="true"/> when the download was removed, <see langword="false"/> when it was not found.
     /// </returns>
     Task<bool> RemoveDownloadAsync(
         string downloadId,

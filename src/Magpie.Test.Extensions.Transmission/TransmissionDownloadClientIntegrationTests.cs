@@ -324,7 +324,6 @@ public class TransmissionDownloadClientIntegrationTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(removed, Is.False);
-            Assert.That(_integration.ReportsMissingDownloads, Is.True);
             _handler.VerifyNoOutstandingExpectation();
         }
     }

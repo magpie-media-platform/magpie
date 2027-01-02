@@ -575,7 +575,7 @@ internal sealed class ContentMetadataRefreshItemJob(
         var childDefinitions = new List<ProviderChildDefinition>();
         var expandChildren = operatorRequested ||
             item.EffectiveMonitoring != MonitoringMode.Unmonitored ||
-            !item.Settings.ContainsKey(ContentService.SelectionAncestorSetting);
+            !item.Settings.ContainsKey(ContentHierarchyItemSettingsKeys.AddedAsParent);
         var completedProviders = 0;
         foreach (var provider in providers)
         {
@@ -1406,8 +1406,9 @@ internal sealed class ContentMetadataRefreshItemJob(
             }
         }
 
-        var clearSelectionAncestor = hasDeclaredChildren &&
-            current.Settings.ContainsKey(ContentService.SelectionAncestorSetting);
+        var clearAddedAsParent = hasDeclaredChildren &&
+            current.EffectiveMonitoring != MonitoringMode.Unmonitored &&
+            current.Settings.ContainsKey(ContentHierarchyItemSettingsKeys.AddedAsParent);
         await contentHierarchyItemRepository
             .PatchAsync(
                 new ContentHierarchyItemPatch
@@ -1415,14 +1416,14 @@ internal sealed class ContentMetadataRefreshItemJob(
                     Id = current.Id,
                     Name = name is null ? null : new() { Value = name },
                     Path = path is null ? null : new() { Value = path },
-                    Settings = path is null && !clearSelectionAncestor
+                    Settings = path is null && !clearAddedAsParent
                         ? null
                         : new()
                         {
                             Add = path is null
                                 ? null
                                 : new Dictionary<string, string> { [PathOriginSetting] = GeneratedPathOrigin },
-                            Remove = clearSelectionAncestor ? [ContentService.SelectionAncestorSetting] : null
+                            Remove = clearAddedAsParent ? [ContentHierarchyItemSettingsKeys.AddedAsParent] : null
                         },
                     PendingMetadataRefresh = new() { Value = false },
                     DateLastRefreshed = new() { Value = now }

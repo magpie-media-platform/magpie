@@ -376,12 +376,10 @@ public sealed class DownloadCancellationTests
         }
     }
 
-    [TestCase(true)]
-    [TestCase(false)]
-    public async Task DeleteAsync_TrustsAMissingDownload_WhenTheClientReportsMissingDownloads(bool reportsMissing)
+    [Test]
+    public async Task DeleteAsync_DeletesTheDownload_WhenTheClientNoLongerHasIt()
     {
         // Arrange
-        _integration.SetupGet(integration => integration.ReportsMissingDownloads).Returns(reportsMissing);
         _integration.Setup(integration => integration.RemoveDownloadAsync(
                 "transfer", true, _client.Settings, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
@@ -390,7 +388,7 @@ public sealed class DownloadCancellationTests
         var removed = await _subject.DeleteAsync(_download.Id, deleteFiles: true).ConfigureAwait(false);
 
         // Assert
-        Assert.That(removed, Is.EqualTo(reportsMissing));
+        Assert.That(removed, Is.True);
     }
 
     [TestCase(false)]

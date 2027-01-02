@@ -48,7 +48,7 @@ Cross-node events are best effort, and a node that was disconnected does not get
 
 If the log says "The cluster backplane worker failed and stopped cross-node event distribution", restart that node.
 
-A node that runs jobs also checks the database for cancellation requests every second, so a missed event does not lose one. If a cancelled execution stays **Running**, check the database connection and logs of the node that runs it. See [Troubleshooting](troubleshooting.md).
+A running job also checks for a cancellation request with each heartbeat, at least every 30 seconds, so a missed event only delays it. If a cancelled execution stays **Running**, check the database connection and logs of the node that runs it. See [Troubleshooting](troubleshooting.md).
 
 ---
 

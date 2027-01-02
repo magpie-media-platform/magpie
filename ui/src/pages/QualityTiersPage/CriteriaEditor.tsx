@@ -1,4 +1,4 @@
-import { useCallback, type ReactNode } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import { PlusIcon, TrashIcon } from '@phosphor-icons/react';
 
 import type { CriteriaValueOperator } from '@/hooks/useQualityTierLists';
@@ -179,6 +179,7 @@ function CriterionRow({
     onNegateChange,
     onRemove,
 }: CriterionRowProps): ReactNode {
+    const [wasNegated] = useState(criterion.negate === true);
     const isSet = isSetOperator(criterion.operator);
     const isUnary = isUnaryOperator(criterion.operator);
     const valuePlaceholder = isUnary ? 'No value needed' : isSet ? 'Comma-separated values' : 'Value';
@@ -240,16 +241,18 @@ function CriterionRow({
                 data-value-kind={isSet ? 'set' : 'single'}
             />
 
-            <div className="criteria-editor__negate">
-                <Switch
-                    checked={criterion.negate ?? false}
-                    onCheckedChange={(negate) => onNegateChange(criterion.id, negate)}
-                    disabled={disabled}
-                    aria-label={`Criterion ${index + 1} negate`}
-                    data-field="negate"
-                />
-                <span className="criteria-editor__negate-label">Negate</span>
-            </div>
+            {wasNegated && (
+                <div className="criteria-editor__negate">
+                    <Switch
+                        checked={criterion.negate ?? false}
+                        onCheckedChange={(negate) => onNegateChange(criterion.id, negate)}
+                        disabled={disabled}
+                        aria-label={`Criterion ${index + 1} negate`}
+                        data-field="negate"
+                    />
+                    <span className="criteria-editor__negate-label">Negate</span>
+                </div>
+            )}
 
             <Tooltip content="Remove criterion">
                 <button

@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Magpie.Abstractions.Repositories;
+using Magpie.Core.Content;
 using Magpie.Core.Events;
 using Magpie.Models;
 using Magpie.Models.Arguments;
@@ -393,6 +394,7 @@ internal sealed class WishlistRefreshItemJob(
             sort: null,
             cancellationToken)
             .ConfigureAwait(false);
-        return matches.TotalItems > 0;
+        return matches.Items.Any(item =>
+            !item.Settings.ContainsKey(ContentHierarchyItemSettingsKeys.AddedAsParent));
     }
 }

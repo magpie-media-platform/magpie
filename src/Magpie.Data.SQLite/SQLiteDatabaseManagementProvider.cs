@@ -59,7 +59,6 @@ internal sealed class SQLiteDatabaseManagementProvider(
     };
 
     private static readonly string[] SidecarSuffixes = [WalSuffix, ShmSuffix, JournalSuffix];
-    private static readonly SemaphoreSlim RestorePublication = new(1, 1);
 
     private static readonly Regex BackupIdFormat = new(
         @"^\d{8}_\d{6}(_\d{3})?$",
@@ -159,13 +158,6 @@ internal sealed class SQLiteDatabaseManagementProvider(
         }
     }
 
-    private static void DeleteRollbackFiles(string rollbackPath)
-    {
-        File.Delete(rollbackPath);
-        DeleteSidecars(rollbackPath);
-        DeleteRollbackTempFiles(rollbackPath);
-    }
-
     private static void DeleteRollbackTempFiles(string rollbackPath)
     {
         File.Delete(rollbackPath + RollbackTempSuffix);
@@ -203,16 +195,9 @@ internal sealed class SQLiteDatabaseManagementProvider(
         string snapshotPath,
         CancellationToken cancellationToken)
     {
-        using var live = File.OpenRead(livePath);
-        using var snapshot = File.OpenRead(snapshotPath);
-        if (live.Length != snapshot.Length)
-        {
-            return false;
-        }
-
-        var liveHash = await SHA256.HashDataAsync(live, cancellationToken).ConfigureAwait(false);
-        var snapshotHash = await SHA256.HashDataAsync(snapshot, cancellationToken).ConfigureAwait(false);
-        return liveHash.AsSpan().SequenceEqual(snapshotHash);
+        return new FileInfo(livePath).Length == new FileInfo(snapshotPath).Length &&
+            await GetSnapshotHashAsync(livePath, cancellationToken).ConfigureAwait(false) ==
+            await GetSnapshotHashAsync(snapshotPath, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<bool> MatchesRollbackAsync(
@@ -484,89 +469,37 @@ internal sealed class SQLiteDatabaseManagementProvider(
             throw new MagpieException(deniedReason);
         }
 
-        if (HasSidecars(backupPath, nonemptyOnly: true))
+        if (GetRestoreValidationError(backupPath) is { } error)
         {
-            throw new MagpieException("The SQLite backup has unexpected sidecar files.");
+            throw new MagpieException(error);
         }
 
         var dataDirectory = GetDataDirectory(liveDatabasePath);
         var stagingDirectory = Path.Combine(dataDirectory, RestoreStagingDirectoryName);
         var markerPath = GetMarkerPath(dataDirectory);
+        File.Delete(markerPath);
+        File.Delete(Path.Combine(dataDirectory, RestoreAppliedFileName));
+        File.Delete(Path.Combine(dataDirectory, RestoreFailedFileName));
+        CleanStaging(dataDirectory);
+        Directory.CreateDirectory(stagingDirectory);
 
-        if ((Directory.CreateDirectory(stagingDirectory).Attributes & FileAttributes.ReparsePoint) != 0)
+        var stagedFilePath = Path.Combine(stagingDirectory, StagedDatabaseFileName);
+        using (var source = File.OpenRead(backupPath))
         {
-            throw new MagpieException("The restore staging directory must not be a link.");
+            using var destination = File.Create(stagedFilePath);
+            await source.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
         }
 
-        using var source = File.OpenRead(backupPath);
-        var defaultStagedPath = Path.Combine(stagingDirectory, StagedDatabaseFileName);
-
-        var stagedFilePath = File.Exists(markerPath) || HasSidecars(defaultStagedPath) ||
-            File.Exists(Path.Combine(dataDirectory, RestoreAppliedFileName)) ||
-            File.Exists(Path.Combine(dataDirectory, RestoreFailedFileName)) ||
-            File.Exists(Path.Combine(stagingDirectory, RollbackDatabaseFileName))
-            ? Path.Combine(stagingDirectory, Path.GetRandomFileName())
-            : defaultStagedPath;
-        FileStream destination;
-        try
-        {
-            destination = File.Open(stagedFilePath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        }
-        catch (IOException) when (File.Exists(stagedFilePath))
-        {
-            stagedFilePath = Path.Combine(stagingDirectory, Path.GetRandomFileName());
-            destination = File.Open(stagedFilePath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        }
-
-        RestorePendingMarker? previous;
-        try
-        {
-            await using (destination.ConfigureAwait(false))
-            {
-                await source.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
-            }
-
-            if (GetRestoreValidationError(stagedFilePath) is { } error)
-            {
-                throw new MagpieException(error);
-            }
-
-            var marker = new RestorePendingMarker
+        await WriteJsonAsync(
+            markerPath,
+            new RestorePendingMarker
             {
                 RequestId = Guid.NewGuid(),
                 StagedFilePath = stagedFilePath,
                 SnapshotHash = await GetSnapshotHashAsync(stagedFilePath, cancellationToken).ConfigureAwait(false),
-                BackupId = backupId,
-                RequestedAtUtc = timeProvider.GetUtcNow().UtcDateTime
-            };
-
-            previous = await PublishRestoreAsync(
-                markerPath,
-                stagingDirectory,
-                marker,
-                cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            File.Delete(stagedFilePath);
-            throw;
-        }
-
-        if (previous?.StagedFilePath is { } superseded && superseded != stagedFilePath &&
-            Path.GetDirectoryName(superseded) == stagingDirectory)
-        {
-            try
-            {
-                if ((File.GetAttributes(stagingDirectory) & FileAttributes.ReparsePoint) == 0)
-                {
-                    File.Delete(superseded);
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                logger.LogWarning(ex, "Could not remove superseded SQLite snapshot {SnapshotPath}.", superseded);
-            }
-        }
+                BackupId = backupId
+            },
+            cancellationToken).ConfigureAwait(false);
 
         logger.LogInformation("Staged backup {BackupId} for restore at next host startup.", backupId);
 
@@ -583,15 +516,11 @@ internal sealed class SQLiteDatabaseManagementProvider(
         var rollbackPath = Path.Combine(stagingDirectory, RollbackDatabaseFileName);
         if (!File.Exists(markerPath))
         {
-            await CheckInterruptedCleanupAsync(liveDatabasePath, rollbackPath, newCandidate: null, cancellationToken)
-                .ConfigureAwait(false);
             return false;
         }
 
         var marker = await ReadMarkerAsync<RestorePendingMarker>(markerPath, cancellationToken).ConfigureAwait(false);
-        if (marker is null || string.IsNullOrWhiteSpace(marker.StagedFilePath) ||
-            string.IsNullOrWhiteSpace(marker.BackupId) || !BackupIdFormat.IsMatch(marker.BackupId) ||
-            marker.RequestedAtUtc == default)
+        if (marker is null)
         {
             var rollbackEvidence = Directory.Exists(stagingDirectory) &&
                 Directory.EnumerateFileSystemEntries(stagingDirectory, RollbackDatabaseFileName + "*").Any();
@@ -614,7 +543,7 @@ internal sealed class SQLiteDatabaseManagementProvider(
             return false;
         }
 
-        if (await CheckRestoreCompletionAsync(dataDirectory, liveDatabasePath, rollbackPath, marker, cancellationToken)
+        if (await IsRestoreFinishedAsync(dataDirectory, liveDatabasePath, rollbackPath, marker, cancellationToken)
             .ConfigureAwait(false))
         {
             logger.LogInformation(
@@ -627,10 +556,8 @@ internal sealed class SQLiteDatabaseManagementProvider(
         if (marker.SwapCommitted && marker.RollbackReason is null && File.Exists(liveDatabasePath))
         {
             var stagedExists = File.Exists(marker.StagedFilePath);
-            var matches = marker.SnapshotHash is { } expected
-                ? expected == await GetSnapshotHashAsync(liveDatabasePath, cancellationToken).ConfigureAwait(false)
-                : stagedExists && await MatchesSnapshotAsync(liveDatabasePath, marker.StagedFilePath, cancellationToken)
-                    .ConfigureAwait(false);
+            var matches = marker.SnapshotHash ==
+                await GetSnapshotHashAsync(liveDatabasePath, cancellationToken).ConfigureAwait(false);
             var liveSidecars = HasSidecars(liveDatabasePath, nonemptyOnly: true);
             var uncertain = liveSidecars ||
                 (!matches && (!stagedExists || GetRecoveryValidationError(liveDatabasePath) is null));
@@ -652,7 +579,7 @@ internal sealed class SQLiteDatabaseManagementProvider(
             }
         }
 
-        var attempted = marker with { Attempt = marker.Attempt + 1, UnverifiedLegacyRestore = false };
+        var attempted = marker with { Attempt = marker.Attempt + 1 };
         await WriteJsonAsync(markerPath, attempted, cancellationToken).ConfigureAwait(false);
 
         if (attempted.RollbackReason is { } reason)
@@ -673,8 +600,8 @@ internal sealed class SQLiteDatabaseManagementProvider(
         if (!attempted.SwapCommitted)
         {
             var error = GetRestoreValidationError(attempted.StagedFilePath);
-            if (error is null && attempted.SnapshotHash is { } hash &&
-                hash != await GetSnapshotHashAsync(attempted.StagedFilePath, cancellationToken).ConfigureAwait(false))
+            if (error is null && attempted.SnapshotHash !=
+                await GetSnapshotHashAsync(attempted.StagedFilePath, cancellationToken).ConfigureAwait(false))
             {
                 error = "The staged database has changed since the restore was requested.";
             }
@@ -847,117 +774,6 @@ internal sealed class SQLiteDatabaseManagementProvider(
             cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<RestorePendingMarker?> PublishRestoreAsync(
-        string markerPath,
-        string stagingDirectory,
-        RestorePendingMarker marker,
-        CancellationToken cancellationToken)
-    {
-        await RestorePublication.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var rollbackPath = Path.Combine(stagingDirectory, RollbackDatabaseFileName);
-            RestorePendingMarker? previous = null;
-            if (File.Exists(markerPath))
-            {
-                if (File.Exists(rollbackPath))
-                {
-                    throw new MagpieException("An earlier database restore is still in progress.");
-                }
-
-                previous = await ReadMarkerAsync<RestorePendingMarker>(markerPath, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            else
-            {
-                await CheckInterruptedCleanupAsync(
-                    GetLiveDatabasePath(),
-                    rollbackPath,
-                    marker.StagedFilePath,
-                    cancellationToken).ConfigureAwait(false);
-                DeleteRollbackFiles(rollbackPath);
-            }
-
-            await WriteJsonAsync(markerPath, marker, cancellationToken).ConfigureAwait(false);
-            return previous;
-        }
-        finally
-        {
-            RestorePublication.Release();
-        }
-    }
-
-    private async Task CheckInterruptedCleanupAsync(
-        string liveDatabasePath,
-        string rollbackPath,
-        string? newCandidate,
-        CancellationToken cancellationToken)
-    {
-        var stagingDirectory = GetDataDirectory(rollbackPath);
-        if (!Directory.Exists(stagingDirectory))
-        {
-            return;
-        }
-
-        var stagedPath = Path.Combine(stagingDirectory, StagedDatabaseFileName);
-        var hasRollback = File.Exists(rollbackPath);
-        var hasStaged = stagedPath != newCandidate && File.Exists(stagedPath);
-        var archivedPath = Path.Combine(stagingDirectory, RestoreAppliedFileName);
-        if (!File.Exists(archivedPath))
-        {
-            var dataDirectory = GetDataDirectory(liveDatabasePath);
-            var appliedPath = Path.Combine(dataDirectory, RestoreAppliedFileName);
-            var failedPath = Path.Combine(dataDirectory, RestoreFailedFileName);
-            var hasApplied = File.Exists(appliedPath);
-            var hasFailed = File.Exists(failedPath);
-            if (!hasRollback && (!hasStaged || (!hasApplied && !hasFailed)))
-            {
-                return;
-            }
-
-            var applied = hasApplied
-                ? await ReadMarkerAsync<RestoreAppliedMarker>(appliedPath, cancellationToken).ConfigureAwait(false)
-                : null;
-            var failed = hasFailed
-                ? await ReadMarkerAsync<RestoreFailedMarker>(failedPath, cancellationToken).ConfigureAwait(false)
-                : null;
-            var lastApplied = hasApplied && (failed is null || applied is null ||
-                applied.AppliedAtUtc >= failed.FailedAtUtc);
-            var lastFailed = hasFailed && (applied is null || failed is null ||
-                failed.FailedAtUtc >= applied.AppliedAtUtc);
-
-            var usable = GetRecoveryValidationError(liveDatabasePath) is null;
-            var unverifiedSuccess = lastApplied && applied?.RequestId is null &&
-                (!hasStaged || GetRestoreValidationError(stagedPath) is not null);
-            var verifyOriginal = lastFailed && failed?.RequestId is null && hasRollback;
-            if (usable && !unverifiedSuccess && (!verifyOriginal ||
-                await MatchesRollbackAsync(liveDatabasePath, rollbackPath, cancellationToken).ConfigureAwait(false)))
-            {
-                if (verifyOriginal && newCandidate is null)
-                {
-                    if (hasStaged)
-                    {
-                        File.Delete(stagedPath);
-                        DeleteSidecars(stagedPath);
-                    }
-
-                    DeleteRollbackFiles(rollbackPath);
-                }
-
-                return;
-            }
-
-            if (lastApplied)
-            {
-                File.Move(appliedPath, archivedPath);
-            }
-        }
-
-        throw new MagpieException(
-            "Cannot verify the database after interrupted SQLite restore cleanup. " +
-            "Startup stopped to preserve the database and restore files for manual recovery.");
-    }
-
     private void RollBackDatabase(string rollbackPath, string liveDatabasePath)
     {
         if (!File.Exists(rollbackPath))
@@ -972,7 +788,13 @@ internal sealed class SQLiteDatabaseManagementProvider(
             return;
         }
 
-        EnsureUsableRollback(rollbackPath);
+        if (GetRecoveryValidationError(rollbackPath) is { } rollbackError)
+        {
+            throw new MagpieException(
+                $"The SQLite rollback copy is unusable. {rollbackError} " +
+                "Startup stopped to preserve the database and restore files for manual recovery.");
+        }
+
         DeleteSidecars(liveDatabasePath);
         File.Copy(rollbackPath, liveDatabasePath, overwrite: true);
         foreach (var (live, saved) in EnumerateSidecars(liveDatabasePath, rollbackPath))
@@ -981,16 +803,6 @@ internal sealed class SQLiteDatabaseManagementProvider(
             {
                 File.Copy(saved, live, overwrite: true);
             }
-        }
-    }
-
-    private void EnsureUsableRollback(string rollbackPath)
-    {
-        if (GetRecoveryValidationError(rollbackPath) is { } error)
-        {
-            throw new MagpieException(
-                $"The SQLite rollback copy is unusable. {error} " +
-                "Startup stopped to preserve the database and restore files for manual recovery.");
         }
     }
 
@@ -1108,100 +920,31 @@ internal sealed class SQLiteDatabaseManagementProvider(
         return builder.ConnectionString;
     }
 
-    private async Task<bool> CheckRestoreCompletionAsync(
+    private async Task<bool> IsRestoreFinishedAsync(
         string dataDirectory,
         string liveDatabasePath,
         string rollbackPath,
         RestorePendingMarker marker,
         CancellationToken cancellationToken)
     {
-        // Older records only identify a restore by its backup and time.
-        bool Matches(Guid? requestId, string? backupId, DateTime finishedAtUtc) =>
-            backupId == marker.BackupId &&
-            requestId == marker.RequestId &&
-            (requestId.HasValue || finishedAtUtc >= marker.RequestedAtUtc);
-
         var appliedPath = Path.Combine(dataDirectory, RestoreAppliedFileName);
         var failedPath = Path.Combine(dataDirectory, RestoreFailedFileName);
-        var hasApplied = File.Exists(appliedPath);
-        var hasFailed = File.Exists(failedPath);
-        var applied = hasApplied
+        var applied = File.Exists(appliedPath)
             ? await ReadMarkerAsync<RestoreAppliedMarker>(appliedPath, cancellationToken).ConfigureAwait(false)
             : null;
-        var failed = hasFailed
+        var failed = File.Exists(failedPath)
             ? await ReadMarkerAsync<RestoreFailedMarker>(failedPath, cancellationToken).ConfigureAwait(false)
             : null;
 
-        var interrupted = marker.SwapCommitted || marker.Attempt > 0 || marker.RollbackReason is not null ||
-            marker.UnverifiedLegacyRestore || File.Exists(rollbackPath);
-        var invalidApplied = hasApplied && (applied is null || applied.AppliedAtUtc == default ||
-            string.IsNullOrWhiteSpace(applied.BackupId) || !BackupIdFormat.IsMatch(applied.BackupId));
-
-        var priorParseFailure = failed is { RequestId: null, BackupId: null, Reason: UnreadableMarkerReason } &&
-            failed.FailedAtUtc != default && failed.FailedAtUtc <= marker.RequestedAtUtc;
-        var invalidFailed = hasFailed && !priorParseFailure && (failed is null || failed.FailedAtUtc == default ||
-            string.IsNullOrWhiteSpace(failed.Reason) || string.IsNullOrWhiteSpace(failed.BackupId) ||
-            !BackupIdFormat.IsMatch(failed.BackupId));
-        if (interrupted && (invalidApplied || invalidFailed))
+        var unreadable = (File.Exists(appliedPath) && applied is null) || (File.Exists(failedPath) && failed is null);
+        if (unreadable && (marker.Attempt > 0 || File.Exists(rollbackPath)))
         {
             throw new MagpieException(
                 "The SQLite restore result is unreadable. Startup stopped to preserve the live database " +
                 "and restore files for manual recovery.");
         }
 
-        if (invalidApplied)
-        {
-            File.Move(appliedPath, $"{appliedPath}.{Guid.NewGuid():N}.unreadable");
-            applied = null;
-        }
-
-        if (invalidFailed)
-        {
-            File.Move(failedPath, $"{failedPath}.{Guid.NewGuid():N}.unreadable");
-            failed = null;
-        }
-
-        var recorded = applied is not null && Matches(applied.RequestId, applied.BackupId, applied.AppliedAtUtc);
-        if (recorded || marker.UnverifiedLegacyRestore)
-        {
-            var stagedExists = File.Exists(marker.StagedFilePath);
-            var verified = marker.RequestId.HasValue ||
-                (stagedExists && GetRestoreValidationError(marker.StagedFilePath) is null);
-            if (verified && GetRecoveryValidationError(liveDatabasePath) is null)
-            {
-                return true;
-            }
-
-            var canRollBack = stagedExists && File.Exists(rollbackPath) && File.Exists(liveDatabasePath) &&
-                !HasSidecars(liveDatabasePath, nonemptyOnly: true) &&
-                await MatchesSnapshotAsync(liveDatabasePath, marker.StagedFilePath, cancellationToken)
-                    .ConfigureAwait(false);
-
-            // Persist uncertainty before revoking success so that a second startup cannot replay the swap.
-            if (!canRollBack && !marker.UnverifiedLegacyRestore)
-            {
-                await WriteJsonAsync(
-                    GetMarkerPath(dataDirectory),
-                    marker with { UnverifiedLegacyRestore = true },
-                    cancellationToken).ConfigureAwait(false);
-            }
-
-            if (recorded)
-            {
-                File.Delete(appliedPath);
-            }
-
-            if (!canRollBack)
-            {
-                throw new MagpieException(
-                    "Cannot verify the previous SQLite restore. Automatic rollback could overwrite newer data. " +
-                    "Startup stopped to preserve the database and restore files for manual recovery.");
-            }
-
-            return false;
-        }
-
-        if (failed is null || !Matches(failed.RequestId, failed.BackupId, failed.FailedAtUtc))
+        if (applied?.RequestId != marker.RequestId && failed?.RequestId != marker.RequestId)
         {
             return false;
         }
@@ -1209,17 +952,8 @@ internal sealed class SQLiteDatabaseManagementProvider(
         if (GetRecoveryValidationError(liveDatabasePath) is { } error)
         {
             throw new MagpieException(
-                $"The previous SQLite restore failed and the live database is unusable. {error} " +
+                $"The SQLite restore finished, but the live database is unusable. {error} " +
                 "Startup stopped to preserve the database and restore files for manual recovery.");
-        }
-
-        if (!marker.RequestId.HasValue && string.IsNullOrWhiteSpace(marker.RollbackReason) &&
-            File.Exists(rollbackPath) &&
-            !await MatchesRollbackAsync(liveDatabasePath, rollbackPath, cancellationToken).ConfigureAwait(false))
-        {
-            throw new MagpieException(
-                "The previous SQLite restore failed, but the live database differs from the original. " +
-                "Startup stopped to preserve both copies for manual recovery.");
         }
 
         return true;
@@ -1244,7 +978,6 @@ internal sealed class SQLiteDatabaseManagementProvider(
     {
         if (File.Exists(rollbackPath))
         {
-            EnsureUsableRollback(rollbackPath);
             return;
         }
 
@@ -1540,9 +1273,9 @@ internal sealed class SQLiteDatabaseManagementProvider(
 
     private sealed record RestoreAppliedMarker
     {
-        public Guid? RequestId { get; init; }
+        public required Guid RequestId { get; init; }
 
-        public string? BackupId { get; init; }
+        public required string BackupId { get; init; }
 
         public required DateTime AppliedAtUtc { get; init; }
     }
@@ -1560,23 +1293,19 @@ internal sealed class SQLiteDatabaseManagementProvider(
 
     private sealed record RestorePendingMarker
     {
-        public Guid? RequestId { get; init; }
+        public required Guid RequestId { get; init; }
 
         public required string StagedFilePath { get; init; }
 
-        public string? SnapshotHash { get; init; }
+        public required string SnapshotHash { get; init; }
 
         public required string BackupId { get; init; }
-
-        public required DateTime RequestedAtUtc { get; init; }
 
         public int Attempt { get; init; }
 
         public bool SwapCommitted { get; init; }
 
         public string? RollbackReason { get; init; }
-
-        public bool UnverifiedLegacyRestore { get; init; }
     }
 
     private sealed record BackupMetadata
