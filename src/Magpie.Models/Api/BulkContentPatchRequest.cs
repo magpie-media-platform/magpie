@@ -20,6 +20,11 @@ public sealed record BulkContentPatchRequest
     public string? Filter { get; init; }
 
     /// <summary>
+    /// Whether the filter selects only top-level items.
+    /// </summary>
+    public bool TopLevelOnly { get; init; }
+
+    /// <summary>
     /// The patch to apply to every selected content item.
     /// </summary>
     public required ContentHierarchyItemPatch Patch { get; init; }

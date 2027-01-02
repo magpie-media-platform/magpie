@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Magpie.Abstractions;
+using Magpie.Abstractions.Content;
 
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
@@ -26,6 +27,7 @@ internal sealed class MagpieExceptionHandler(
         {
             BadHttpRequestException badRequestException => badRequestException.StatusCode,
             MagpieShutdownException => StatusCodes.Status409Conflict,
+            MediaFileDeletionException => StatusCodes.Status409Conflict,
             MagpieException => StatusCodes.Status400BadRequest,
             ArgumentException => StatusCodes.Status400BadRequest,
             KeyNotFoundException => StatusCodes.Status404NotFound,

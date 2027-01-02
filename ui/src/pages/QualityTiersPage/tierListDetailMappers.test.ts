@@ -61,6 +61,58 @@ describe('mapCriteriaToApi set operators', () => {
     });
 });
 
+describe('criteria and exclusion safeguards', () => {
+    it('retains negation and exact set members until the value is edited', () => {
+        const stored: QualityTierCriteria = {
+            and: [{ items: { Title: { operator: 'In', values: ['A, B', ' C '], negate: true } } }],
+        };
+        const display = mapCriteriaToDisplay(stored, 'tier-1');
+        expect(mapCriteriaToApi(display)).toEqual(stored);
+        expect(mapCriteriaToApi([{ ...display[0], value: 'D, E' }])).toEqual({
+            and: [{ items: { Title: { operator: 'In', values: ['D', 'E'], negate: true } } }],
+        });
+    });
+
+    it('preserves negation on every row of a legacy scalar values array', () => {
+        const stored: QualityTierCriteria = {
+            and: [{ items: { Title: { operator: 'ContainsString', values: ['CAM', 'TS'], negate: true } } }],
+        };
+        expect(mapCriteriaToApi(mapCriteriaToDisplay(stored, 'tier-1'))).toEqual({
+            and: [
+                { items: { Title: { operator: 'ContainsString', value: 'CAM', negate: true } } },
+                { items: { Title: { operator: 'ContainsString', value: 'TS', negate: true } } },
+            ],
+        });
+    });
+
+    it('retains an unnamed unary criterion alongside repeated and negated fields', () => {
+        const stored: QualityTierCriteria = {
+            and: [
+                {
+                    items: {
+                        Age: { operator: 'IsNotNull', negate: true },
+                        Title: { operator: 'ContainsString', value: 'CAM', negate: true },
+                    },
+                },
+                { items: { Title: { operator: 'ContainsString', value: 'HD', negate: false } } },
+            ],
+        };
+        const criteria = mapCriteriaToDisplay(stored, 'rule-1');
+        const exclusions = [{ id: 'rule-1', name: '', criteria }];
+        const expected = [{ id: 'rule-1', kind: 'Exclude', name: null, criteria: stored }];
+        expect(mapTierRulesToApi(exclusions, [])).toEqual(expected);
+        expect(
+            mapListRulesToApi({
+                criteria: [],
+                exclusions,
+                sourceRules: [],
+                criteriaChanged: false,
+                exclusionsChanged: true,
+            }),
+        ).toEqual(expected);
+    });
+});
+
 describe('mapCriteriaToApi single-value operators', () => {
     it('persists a Regex rule pattern to Value, not Values', () => {
         const criteria = mapCriteriaToApi([criterion({ operator: 'Regex', value: '^S\\d+E\\d+' })]);

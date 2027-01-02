@@ -13,6 +13,7 @@
     <InternalsVisibleTo Include="Magpie.Data.PostgreSQL" />
     <InternalsVisibleTo Include="Magpie.Data.SQLite" />
     <InternalsVisibleTo Include="Magpie.Data.SqlServer" />
+    <InternalsVisibleTo Include="Magpie.Test.Core" />
   </ItemGroup>
 
   <ItemGroup>

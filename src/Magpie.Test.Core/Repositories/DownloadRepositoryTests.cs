@@ -131,6 +131,41 @@ public sealed class DownloadRepositoryTests
     }
 
     [Test]
+    public async Task CountClientTransfersAsync_CountsDistinctUnfinishedTransfers_WhenHistoryIsPresent()
+    {
+        foreach (var status in Enum.GetValues<DownloadStatus>())
+        {
+            _context.Downloads.Add(new Download
+            {
+                DownloadClientId = _downloadClientId,
+                ExternalId = status.ToString(),
+                Title = status.ToString(),
+                Status = status,
+                HeldByPolicy = status == DownloadStatus.Imported
+            });
+        }
+
+        foreach (var id in new[] { "Downloading", "removed", "completed" })
+        {
+            _context.Downloads.Add(new Download
+            {
+                DownloadClientId = _downloadClientId,
+                ExternalId = id,
+                Title = id,
+                Status = DownloadStatus.Downloading,
+                ClientRemovedAt = id == "removed" ? DateTime.UtcNow : null,
+                DateCompleted = id == "completed" ? DateTime.UtcNow : null
+            });
+        }
+
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+
+        var counts = await _subject.CountClientTransfersAsync().ConfigureAwait(false);
+
+        Assert.That(counts[_downloadClientId], Is.EqualTo(5));
+    }
+
+    [Test]
     public async Task UpdateRefreshedStatusAsync_DefersStatusEvent_WhenTheOuterTransactionIsOpen()
     {
         // Arrange
@@ -942,6 +977,68 @@ public sealed class DownloadRepositoryTests
             Assert.That(result, Is.True);
             Assert.That(deleted, Is.Null);
             Assert.That(downloadEvent.Context["download.id"], Is.EqualTo(download.Id.ToString("D")));
+        }
+    }
+
+    [TestCase(DownloadStatus.Importing, false)]
+    [TestCase(DownloadStatus.Imported, false)]
+    [TestCase(DownloadStatus.Failed, true)]
+    public async Task DeleteAsync_KeepsRecoveryData_WhenTheImportCanStillRestoreFiles(
+        DownloadStatus status,
+        bool expectedDeleted)
+    {
+        // Arrange
+        var download = new Download
+        {
+            DownloadClientId = _downloadClientId,
+            Title = "Interrupted",
+            ExternalId = "interrupted",
+            Status = status,
+            ImportRecoveryState = "recovery paths"
+        };
+        _context.Downloads.Add(download);
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+
+        // Act
+        var deleted = await _subject.DeleteAsync(download.Id, _userId).ConfigureAwait(false);
+
+        // Assert
+        Assert.That(deleted, Is.EqualTo(expectedDeleted));
+    }
+
+    [Test]
+    public async Task BulkDeleteAsync_DeletesTheOthersAndReportsTheKeptDownload_WhenOneIsRestoringFiles()
+    {
+        // Arrange
+        var restoring = new Download
+        {
+            DownloadClientId = _downloadClientId,
+            Title = "Interrupted",
+            ExternalId = "interrupted",
+            Status = DownloadStatus.Importing,
+            ImportRecoveryState = "recovery paths"
+        };
+        var other = new Download
+        {
+            DownloadClientId = _downloadClientId,
+            Title = "Other",
+            ExternalId = "other",
+            Status = DownloadStatus.Imported
+        };
+        _context.Downloads.AddRange(restoring, other);
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+
+        // Act
+        var result = await _subject.BulkDeleteAsync(new() { Ids = [restoring.Id, other.Id] }, _userId)
+            .ConfigureAwait(false);
+
+        // Assert
+        var remaining = await _context.Downloads.AsNoTracking().Select(d => d.Id).ToListAsync().ConfigureAwait(false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(1));
+            Assert.That(result.Error, Does.Contain("still restoring files"));
+            Assert.That(remaining, Is.EqualTo([restoring.Id]));
         }
     }
 
@@ -3143,6 +3240,16 @@ public sealed class DownloadRepositoryTests
             Status = DownloadStatus.Downloading,
             LastProgressAt = now.AddMinutes(-5)
         };
+        var checking = new Download
+        {
+            DownloadClientId = _downloadClientId,
+            ExternalId = "checking",
+            Title = "Checking",
+            Status = DownloadStatus.Downloading,
+            HeldByPolicy = true,
+            LastProgressAt = now.AddHours(-1)
+        };
+        await _subject.CreateAsync(checking, _userId).ConfigureAwait(false);
         await _subject.CreateAsync(stuckDownloading, _userId).ConfigureAwait(false);
         await _subject.CreateAsync(stuckGrabbed, _userId).ConfigureAwait(false);
         await _subject.CreateAsync(stuckStalled, _userId).ConfigureAwait(false);
@@ -5165,8 +5272,44 @@ public sealed class DownloadRepositoryTests
         }
     }
 
-    [Test]
-    public async Task MarkStuckAsync_StoresFaulted_WhenTheDownloadMadeNoProgress()
+    [TestCase(DownloadStatus.Downloading, false, 60)]
+    [TestCase(DownloadStatus.Stalled, true, 60)]
+    [TestCase(DownloadStatus.Stalled, false, 1)]
+    public async Task MarkStuckAsync_SkipsAStaleCandidate_WhenARefreshChangedTheTransfer(
+        DownloadStatus status, bool held, int minutesSinceProgress)
+    {
+        // Arrange
+        var now = DateTime.UtcNow;
+        var download = new Download
+        {
+            DownloadClientId = _downloadClientId,
+            Title = "Transfer",
+            ExternalId = "transfer",
+            Status = status,
+            HeldByPolicy = held,
+            LastProgressAt = now.AddMinutes(-minutesSinceProgress)
+        };
+        _context.Downloads.Add(download);
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+
+        // Act
+        var transitioned = await _subject.MarkStuckAsync(download.Id, download.Title, DownloadStatus.Stalled,
+            now.AddHours(-1), TimeSpan.FromMinutes(5), now, _userId, correlationId: null).ConfigureAwait(false);
+
+        // Assert
+        var stored = await _context.Downloads.AsNoTracking().SingleAsync().ConfigureAwait(false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(transitioned, Is.False);
+            Assert.That(stored.Status, Is.EqualTo(status));
+            Assert.That(stored.FailureReason, Is.Null);
+            Assert.That(_publishedEvents, Is.Empty);
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task MarkStuckAsync_StoresFaulted_WhenTheDownloadMadeNoProgress(bool hasProgress)
     {
         // Arrange
         var now = DateTime.UtcNow;
@@ -5175,7 +5318,9 @@ public sealed class DownloadRepositoryTests
             DownloadClientId = _downloadClientId,
             Title = "Stuck",
             ExternalId = "stuck",
-            Status = DownloadStatus.Stalled
+            Status = DownloadStatus.Stalled,
+            CreatedAt = now.AddHours(-2),
+            LastProgressAt = hasProgress ? now.AddHours(-1) : null
         };
         _context.Downloads.Add(download);
         await _context.SaveChangesAsync().ConfigureAwait(false);
@@ -5184,7 +5329,8 @@ public sealed class DownloadRepositoryTests
         var transitioned = await _subject.MarkStuckAsync(
             download.Id,
             "Stuck",
-            now.AddHours(-1),
+            DownloadStatus.Stalled,
+            download.LastProgressAt ?? download.CreatedAt,
             TimeSpan.FromMinutes(20),
             now,
             _userId,

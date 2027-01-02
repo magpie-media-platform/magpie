@@ -197,6 +197,7 @@ public sealed class ReleaseCapacityStatusTests
             downloadScopes,
             _downloads,
             new ReleaseBlockList(_downloads),
+            new DownloadClientBalancer(),
             Mock.Of<ISettingsRepository>(),
             clients.Object,
             [integration.Object],

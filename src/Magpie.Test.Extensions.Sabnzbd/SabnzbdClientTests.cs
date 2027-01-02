@@ -320,7 +320,7 @@ public sealed class SabnzbdClientTests
     }
 
     [Test]
-    public async Task RemoveDownloadAsync_PreservesHistory_WhenCompletedFilesCannotBeDeleted()
+    public void RemoveDownloadAsync_Throws_WhenCompletedFilesCannotBeDeleted()
     {
         // Arrange
         _handler.Expect(Endpoint).WithQueryString("mode=queue")
@@ -329,10 +329,28 @@ public sealed class SabnzbdClientTests
             .Respond("application/json", """{"history":{"slots":[{"nzo_id":"older","status":"Completed"}]}}""");
 
         // Act
-        var removed = await _integration.RemoveDownloadAsync("older", true, _settings).ConfigureAwait(false);
+        var exception = Assert.ThrowsAsync<InvalidOperationException>(
+            () => _integration.RemoveDownloadAsync("older", true, _settings));
 
         // Assert
-        Assert.That(removed, Is.False);
+        Assert.That(exception!.Message, Is.EqualTo("SABnzbd cannot delete the files of a completed job."));
+    }
+
+    [Test]
+    public void RemoveDownloadAsync_Throws_WhenTheServerRefuses()
+    {
+        // Arrange
+        _handler.Expect(Endpoint).WithQueryString("mode=queue")
+            .Respond("application/json", """{"queue":{"slots":[{"nzo_id":"job","status":"Queued"}]}}""");
+        _handler.Expect(Endpoint).WithQueryString("mode=queue&name=delete&value=job&del_files=1")
+            .Respond("application/json", """{"status":false}""");
+
+        // Act
+        var exception = Assert.ThrowsAsync<InvalidOperationException>(
+            () => _integration.RemoveDownloadAsync("job", true, _settings));
+
+        // Assert
+        Assert.That(exception!.Message, Is.EqualTo("SABnzbd refused to remove the job."));
     }
 
     [TestCase("""[]""", false)]

@@ -171,10 +171,10 @@ internal sealed class DownloadCleanupJob(
                 continue;
             }
 
-            bool clientConfirmed;
+            bool foundOnClient;
             try
             {
-                clientConfirmed = await integration
+                foundOnClient = await integration
                     .RemoveDownloadAsync(
                         candidate.ExternalId,
                         candidate.CleanupDeleteFiles,
@@ -198,15 +198,9 @@ internal sealed class DownloadCleanupJob(
                 continue;
             }
 
-            if (!clientConfirmed)
+            if (!foundOnClient)
             {
-                logger.LogWarning(
-                    "Download client {ClientName} did not confirm removal of download {DownloadId} ({ExternalId})," +
-                    " so the download will stay unstamped for the next cleanup",
-                    candidate.ClientName,
-                    candidate.DownloadId,
-                    candidate.ExternalId);
-                continue;
+                trigger = "no-client-entry";
             }
 
             await StampRemovedAsync(candidate, now, userId, correlationId, trigger, cancellationToken)

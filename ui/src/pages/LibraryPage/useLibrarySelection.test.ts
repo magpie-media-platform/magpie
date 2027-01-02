@@ -56,6 +56,33 @@ describe('useLibrarySelection', () => {
         expect(result.current.selection.selectedCount).toBe(0);
     });
 
+    it('remembers explicit picks across pages and drops deselected types', () => {
+        const show = { ...item('show', 'Series'), contentType: 'tv' };
+        const { result, rerender } = renderHook(
+            (rows: ContentListItem[]) =>
+                useLibrarySelection({
+                    pageRowIds: rows.map((row) => row.id),
+                    totalItems: 4,
+                    contentItems: rows,
+                    resetKey,
+                }),
+            { initialProps: contentItems },
+        );
+
+        act(() => result.current.selection.toggleRow('a', true));
+        rerender([show]);
+        expect(result.current.selectedContentType).toBe('movie');
+
+        act(() => result.current.selection.toggleRow('show', true));
+        expect(result.current.selectedContentType).toBeUndefined();
+
+        act(() => result.current.selection.toggleRow('a', false));
+        expect(result.current.selectedContentType).toBe('tv');
+
+        act(() => result.current.selection.clear());
+        expect(result.current.selectedContentType).toBeUndefined();
+    });
+
     it('drops a select-all-across-pages when the filter scope changes', () => {
         const { result, rerender } = renderHook(
             (props: { resetKey: string }) =>

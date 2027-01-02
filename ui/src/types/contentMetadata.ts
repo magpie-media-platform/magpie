@@ -512,12 +512,14 @@ export interface ContentHierarchyItemPatch {
 export interface BulkContentPatchRequest {
     ids?: string[];
     filter?: string;
+    topLevelOnly?: boolean;
     patch: ContentHierarchyItemPatch;
 }
 
 export interface BulkContentDeleteRequest {
     ids?: string[];
     filter?: string;
+    topLevelOnly?: boolean;
     deleteFromLibrary?: boolean;
 }
 

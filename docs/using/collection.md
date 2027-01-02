@@ -40,7 +40,7 @@ The calendar shows content by its stored dates. If a date is missing or wrong, [
 
 Removing needs Manager access or higher. Select **Remove from library** on the title. This also removes everything under it, so removing a show removes its seasons and episodes.
 
-By default the files stay on disk. **Also delete files from disk** deletes the associated media files too, and the dialog lists them.
+By default the files stay on disk. **Also delete files from disk** deletes the associated media files too, and the dialog lists them. If a file cannot be deleted, for example because another program has it open, Magpie keeps that title and its remaining files. When you remove several titles, the others are still removed, and a message names up to 10 of the titles that were kept.
 
 A [wishlist](monitoring-and-wishlists.md#keeping-a-removed-title-out-of-the-collection) can add the title again. To bring a title back from files you kept, use [Library import](files.md#importing-existing-files) with **Unmonitored**. To keep the title and drop one file, use [Unlink](files.md#unlinking-or-deleting-a-file).
 

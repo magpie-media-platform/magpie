@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/SortableList';
 import { Tooltip } from '@/components/ui/Tooltip';
 
+import { isUnaryOperator } from './criterionOperators';
 import { formatOperator, type TierWithCriteria } from './tierListDetailMappers';
 
 interface TierCardProps {
@@ -240,11 +241,16 @@ export function TierCard({
                             className="tier-list-detail-page__criterion"
                             data-criterion-id={criterion.id}
                         >
+                            {criterion.negate && <strong>NOT</strong>}
                             <span className="tier-list-detail-page__criterion-field">{criterion.field}</span>
                             <span className="tier-list-detail-page__criterion-operator">
                                 {formatOperator(criterion.operator)}
                             </span>
-                            <span className="tier-list-detail-page__criterion-value">{criterion.value || '(any)'}</span>
+                            {!isUnaryOperator(criterion.operator) && (
+                                <span className="tier-list-detail-page__criterion-value">
+                                    {criterion.value || '(any)'}
+                                </span>
+                            )}
                         </span>
                     ))}
                 </div>

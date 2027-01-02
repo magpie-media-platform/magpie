@@ -18,7 +18,7 @@ import { ExternalChangeConflictWarning, StaleSaveConfirmationDialog } from '@/co
 import { CriteriaEditor, type Criterion, type CriterionOperator } from './CriteriaEditor';
 import { hasBlankField, isBlankCriterion } from './criteriaEditorUtils';
 import { ExclusionsEditor, type ExclusionDraft } from './RulesEditor';
-import { normalizeExclusions } from './rulesEditorUtils';
+import { hasIncompleteExclusion, INCOMPLETE_EXCLUSION, normalizeExclusions } from './rulesEditorUtils';
 
 export type { Criterion, CriterionOperator };
 export type { ExclusionDraft };
@@ -216,8 +216,11 @@ export function TierForm({
             newErrors.criteria = 'Every criterion needs a field name';
         }
 
-        if ((values.exclusions ?? []).some((exclusion) => exclusion.criteria.some(hasBlankField))) {
+        const exclusions = values.exclusions ?? [];
+        if (exclusions.some((exclusion) => exclusion.criteria.some(hasBlankField))) {
             newErrors.exclusions = 'Every exclusion criterion needs a field name';
+        } else if (hasIncompleteExclusion(exclusions)) {
+            newErrors.exclusions = INCOMPLETE_EXCLUSION;
         }
 
         setErrors(newErrors);

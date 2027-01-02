@@ -6,6 +6,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Magpie.Test.Core" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Magpie.Abstractions\Magpie.Abstractions.csproj" />
     <ProjectReference Include="..\Magpie.Data\Magpie.Data.csproj" />
   </ItemGroup>

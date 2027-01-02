@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,14 +11,17 @@ using Magpie.Models;
 using Magpie.Models.Data;
 using Magpie.Models.Enums;
 using Magpie.Sdk.Integrations;
+using Magpie.Sdk.Services;
 
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Magpie.Extensions.Cardigann;
 
 internal sealed class CardigannFeedProvider(
-    GitCoreDefinitionSource definitionSource,
+    IDefinitionSource definitionSource,
     ICardigannLoader loader,
+    IServiceScopeFactory scopeFactory,
     ILogger<CardigannFeedProvider> logger) : IIndexerFeedProvider
 {
     private const string TokenSettingKey = "token";
@@ -123,6 +127,7 @@ internal sealed class CardigannFeedProvider(
             settings.DefinitionsPath);
 
         var indexers = new List<Indexer>(files.Count);
+        var invalidProviderTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, yaml) in files.OrderBy(f => f.Key, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -131,14 +136,24 @@ internal sealed class CardigannFeedProvider(
             {
                 indexers.Add(indexer);
             }
+            else
+            {
+                invalidProviderTypes.Add(Path.GetFileNameWithoutExtension(name));
+            }
         }
 
         logger.LogInformation(
-            "Cardigann feed {Feed} parsed {Parsed} of {Total} definitions and skipped {Skipped} unsupported files",
+            "Cardigann feed {Feed} parsed {Parsed} of {Total} definitions and skipped {Skipped} invalid files",
             feed.Name,
             indexers.Count,
             files.Count,
             files.Count - indexers.Count);
+        if (invalidProviderTypes.Count > 0)
+        {
+            indexers.AddRange(await ListStoredIndexersAsync(feed, invalidProviderTypes, cancellationToken)
+                .ConfigureAwait(false));
+        }
+
         return indexers;
     }
 
@@ -191,11 +206,26 @@ internal sealed class CardigannFeedProvider(
         {
             definition = loader.LoadString(yaml, fileName);
         }
-        catch (CardigannDefinitionException)
+        catch (CardigannDefinitionException ex)
         {
+            logger.LogWarning(ex, "The Cardigann feed has an invalid definition in {File}", fileName);
             return null;
         }
 
         return BuildIndexer(definition, yaml);
+    }
+
+    private async Task<IReadOnlyList<Indexer>> ListStoredIndexersAsync(
+        IndexerFeed feed,
+        HashSet<string> providerTypes,
+        CancellationToken cancellationToken)
+    {
+        var scope = scopeFactory.CreateAsyncScope();
+        await using var scopeHandle = scope.ConfigureAwait(false);
+        var stored = await scope.ServiceProvider.GetRequiredService<IIndexerService>()
+            .ListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return [.. stored.Where(indexer =>
+            indexer.FeedId == feed.Id && providerTypes.Contains(indexer.ProviderType))];
     }
 }

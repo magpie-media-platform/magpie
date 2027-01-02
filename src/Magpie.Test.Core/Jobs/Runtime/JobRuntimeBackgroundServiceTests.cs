@@ -1135,32 +1135,6 @@ public sealed class JobRuntimeBackgroundServiceTests
             Times.Never);
     }
 
-    [Test]
-    public async Task DispatchCancellationAsync_CallsRuntime_WhenExecutionOwnedByThisNode()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-
-        // Act
-        await _subject.DispatchCancellationAsync(executionId, LocalNodeId, default).ConfigureAwait(false);
-
-        // Assert
-        _runtime.Verify(r => r.TryCancelAsync(executionId, It.IsAny<CancellationToken>()), Times.Once);
-    }
-
-    [Test]
-    public async Task DispatchCancellationAsync_SkipsRuntime_WhenOwnerTargetsAnotherNode()
-    {
-        // Arrange
-        var executionId = Guid.NewGuid();
-
-        // Act
-        await _subject.DispatchCancellationAsync(executionId, "node-B", default).ConfigureAwait(false);
-
-        // Assert
-        _runtime.Verify(r => r.TryCancelAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
-    }
-
     [TestCase("ReleaseSearchItem", 1)]
     [TestCase("MediaInfoExtractItem", 0)]
     public async Task TryAdmitAsync_ClaimsOnlyTheListedJobTypes_WhenTheNodeHasAJobList(

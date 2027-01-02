@@ -11,7 +11,7 @@ public sealed record BulkResult
     public required int Count { get; init; }
 
     /// <summary>
-    /// The error message, or <see langword="null"/> when the operation succeeds.
+    /// The error message, or <see langword="null"/> when the operation succeeds for every item.
     /// </summary>
     public string? Error { get; init; }
 }

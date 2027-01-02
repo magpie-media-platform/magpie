@@ -180,6 +180,7 @@ export function LibraryPage() {
                 bulkRootFolderOpen={bulk.bulkRootFolderOpen}
                 onCloseBulkRootFolder={bulk.closeBulkRootFolder}
                 rootFolderOptions={bulk.rootFolderOptions}
+                rootFolderHint={bulk.rootFolderHint}
                 onApplyRootFolder={bulk.handleApplyRootFolder}
                 isApplyingRootFolder={bulk.isApplyingRootFolder}
                 bulkQualityTierListOpen={bulk.bulkQualityTierListOpen}

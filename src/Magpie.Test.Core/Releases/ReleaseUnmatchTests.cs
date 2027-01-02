@@ -141,6 +141,7 @@ public sealed class ReleaseUnmatchTests
             Mock.Of<IDownloadScopeRepository>(),
             downloads,
             new ReleaseBlockList(downloads),
+            new DownloadClientBalancer(),
             Mock.Of<ISettingsRepository>(),
             Mock.Of<IDownloadClientRepository>(),
             [],

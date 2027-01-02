@@ -361,15 +361,6 @@ internal static class MappingExtensions
                 }
 
                 var contribution = TrackAppearanceContribution(track!, sequence, trackMbid);
-                var externalIds = new Dictionary<string, string> { [Constants.ProviderType] = trackMbid };
-                var firstIsrc = track!.Recording?.Isrcs
-                    ?.Select(NormalizeIsrc)
-                    .FirstOrDefault(value => value is not null);
-                if (firstIsrc is not null)
-                {
-                    externalIds[Constants.IsrcSource] = firstIsrc;
-                }
-
                 children.Add(new ChildHierarchyDefinition
                 {
                     Level = Constants.TrackLevelSlug,
@@ -377,7 +368,7 @@ internal static class MappingExtensions
                     Slug = trackMbid,
                     AlignmentKey = "track:" + trackMbid,
                     Ordinal = sequence,
-                    ExternalIds = externalIds,
+                    ExternalIds = new Dictionary<string, string> { [Constants.ProviderType] = trackMbid },
                     InitialContribution = contribution
                 });
             }
@@ -487,7 +478,7 @@ internal static class MappingExtensions
         var fallback = default(string);
         foreach (var contribution in contributions)
         {
-            foreach (var externalId in contribution.ExternalIds)
+            foreach (var externalId in contribution.ExternalIds.OrderBy(value => value.Ordinal))
             {
                 if (!string.Equals(externalId.Source, source, StringComparison.OrdinalIgnoreCase) ||
                     !Guid.TryParse(externalId.Value, out var parsed))
@@ -525,7 +516,12 @@ internal static class MappingExtensions
 
     public static ReleaseDto? SelectRepresentativeRelease(this ReleaseGroupDto releaseGroup)
     {
-        return releaseGroup.Releases?
+        return releaseGroup.Releases.SelectRepresentativeRelease();
+    }
+
+    public static ReleaseDto? SelectRepresentativeRelease(this IReadOnlyList<ReleaseDto>? releases)
+    {
+        return releases?
             .Where(release => TryMbid(release?.Id, out _))
             .OrderByDescending(
                 release => string.Equals(release.Status, "Official", StringComparison.OrdinalIgnoreCase))
@@ -576,6 +572,7 @@ internal static class MappingExtensions
             Duration = Duration(track.Length ?? track.Recording?.Length)
         };
         AddExternalId(contribution, Constants.ProviderType, trackMbid);
+        AddExternalId(contribution, Constants.ProviderType, NormalizeMbid(track.Recording?.Id));
         AddExternalIds(contribution, Constants.IsrcSource, track.Recording?.Isrcs);
         return contribution;
     }

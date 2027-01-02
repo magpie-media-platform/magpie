@@ -22,6 +22,7 @@ After [import](https://github.com/magpie-media-platform/magpie/blob/main/docs/us
 ## Search results
 
 [Discovery](https://github.com/magpie-media-platform/magpie/blob/main/docs/power-user/filters-and-magpieql.md#collection-filtering-and-external-discovery) searches artists, albums, and tracks, so select the level of the collection item you want.
+Adding an album or a track also adds its missing artist and album, unmonitored and without their other albums and tracks. To get those too, refresh the metadata of the artist, then of the album.
 Advanced discovery needs a criterion such as a title or an identifier. Provider warnings report limits and failures. For provider settings, see [metadata administration](https://github.com/magpie-media-platform/magpie/blob/main/docs/administration/metadata.md).
 
 ---

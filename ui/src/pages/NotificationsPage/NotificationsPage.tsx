@@ -43,6 +43,7 @@ import { formatRelativeTime } from '@/lib/formatTime';
 import type { ApiEventFilter } from '@/hooks/useEventTriggers';
 import { useInstanceName } from '@/hooks/useInstanceName';
 
+import { describeEventName, omitBlankPattern } from './notificationEventName';
 import {
     NotificationRuleForm,
     type NotificationContextFilter,
@@ -59,7 +60,7 @@ function ruleToFormValues(rule: NotificationRule): NotificationRuleFormValues {
         id: rule.id,
         name: rule.name,
         providerType: rule.providerType,
-        eventNamePattern: rule.eventFilter.eventName?.value ?? '',
+        eventName: rule.eventFilter.eventName,
         contextFilters: filters,
         settings: rule.settings ?? {},
         enabled: rule.enabled,
@@ -68,7 +69,7 @@ function ruleToFormValues(rule: NotificationRule): NotificationRuleFormValues {
 
 function formValuesToEventFilter(values: NotificationRuleFormValues): ApiEventFilter {
     return {
-        eventName: values.eventNamePattern ? { operator: 'regex', value: values.eventNamePattern } : undefined,
+        eventName: omitBlankPattern(values.eventName),
         eventContext: editableCriteriaToEventContext(values.contextFilters),
     };
 }
@@ -407,7 +408,7 @@ export function NotificationsPage() {
                 meta: { mobileRole: 'header' },
                 size: 260,
                 cell: ({ row }) => {
-                    const pattern = row.original.rule.eventFilter.eventName?.value;
+                    const pattern = describeEventName(row.original.rule.eventFilter.eventName);
                     return (
                         <div className="notifications-table__name-cell">
                             <span className="notifications-table__name" title={row.original.rule.name}>

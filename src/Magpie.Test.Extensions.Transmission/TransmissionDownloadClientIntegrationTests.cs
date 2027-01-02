@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -305,6 +306,40 @@ public class TransmissionDownloadClientIntegrationTests
             Assert.That(result.Failures.Keys, Is.EquivalentTo([Hash, "other"]));
             _handler.VerifyNoOutstandingExpectation();
         }
+    }
+
+    [Test]
+    public async Task RemoveDownloadAsync_ConfirmsAbsence_WhenDaemonReturnsNoTorrent()
+    {
+        // Arrange
+        _handler.Expect(HttpMethod.Post, Endpoint)
+            .WithPartialContent("torrent-get")
+            .WithPartialContent(Hash)
+            .Respond("application/json", """{"result":"success","arguments":{"torrents":[]}}""");
+
+        // Act
+        var removed = await _integration.RemoveDownloadAsync(Hash, true, DefaultSettings).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(removed, Is.False);
+            _handler.VerifyNoOutstandingExpectation();
+        }
+    }
+
+    [Test]
+    public void RemoveDownloadAsync_RejectsMismatchedResponse_WhenDaemonReturnsAnotherTorrent()
+    {
+        // Arrange
+        _handler.Expect(HttpMethod.Post, Endpoint)
+            .WithPartialContent("torrent-get")
+            .Respond("application/json", """
+                {"result":"success","arguments":{"torrents":[{"hashString":"other"}]}}
+                """);
+
+        // Act & Assert
+        Assert.ThrowsAsync<JsonException>(() => _integration.RemoveDownloadAsync(Hash, true, DefaultSettings));
     }
 
     [Test]

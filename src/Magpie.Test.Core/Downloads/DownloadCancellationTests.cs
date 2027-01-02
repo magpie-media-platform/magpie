@@ -287,6 +287,110 @@ public sealed class DownloadCancellationTests
         }
     }
 
+    [Test]
+    public async Task DeleteAsync_DeletesOnlyTheRecord_WhenTheDownloadAlreadyLeftTheClient()
+    {
+        // Arrange
+        _download.Status = DownloadStatus.Cancelled;
+        _download.ClientRemovedAt = _now;
+        _context.Downloads.Add(new Download
+        {
+            DownloadClientId = _client.Id,
+            ExternalId = _download.ExternalId,
+            Title = "Replacement",
+            Status = DownloadStatus.Downloading
+        });
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+
+        // Act
+        var removed = await _subject.DeleteAsync(_download.Id, deleteFiles: true).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(removed, Is.True);
+            Assert.That(await _downloads.GetByIdAsync(_download.Id).ConfigureAwait(false), Is.Null);
+            _integration.Verify(integration => integration.RemoveDownloadAsync(
+                It.IsAny<string>(), true, It.IsAny<IReadOnlyDictionary<string, string>>(),
+                It.IsAny<CancellationToken>()), Times.Never);
+        }
+    }
+
+    [TestCase(DownloadStatus.Downloading, false, null)]
+    [TestCase(DownloadStatus.Downloaded, false, null)]
+    [TestCase(DownloadStatus.Imported, true, null)]
+    [TestCase(DownloadStatus.Failed, false, "{}")]
+    public async Task DeleteAsync_KeepsTheDownload_WhenAnotherAttemptNeedsTheSameFiles(
+        DownloadStatus status,
+        bool held,
+        string? recovery)
+    {
+        // Arrange
+        _download.Status = DownloadStatus.Faulted;
+        _context.Downloads.Add(new Download
+        {
+            DownloadClientId = _client.Id,
+            ExternalId = _download.ExternalId,
+            Title = "Shared transfer",
+            Status = status,
+            HeldByPolicy = held,
+            ImportRecoveryState = recovery
+        });
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+
+        // Act
+        var removed = await _subject.DeleteAsync(_download.Id, deleteFiles: true).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(removed, Is.False);
+            Assert.That(await _context.Downloads.CountAsync().ConfigureAwait(false), Is.EqualTo(2));
+            _integration.Verify(integration => integration.RemoveDownloadAsync(
+                It.IsAny<string>(), true, It.IsAny<IReadOnlyDictionary<string, string>>(),
+                It.IsAny<CancellationToken>()), Times.Never);
+        }
+    }
+
+    [TestCase(DownloadStatus.Importing)]
+    [TestCase(DownloadStatus.Imported)]
+    [TestCase(DownloadStatus.Failed)]
+    public async Task DeleteAsync_KeepsTheDownloadAndItsFiles_WhenItHasRecoveryData(DownloadStatus status)
+    {
+        // Arrange
+        _download.Status = status;
+        _download.ImportRecoveryState = "{}";
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+
+        // Act
+        var removed = await _subject.DeleteAsync(_download.Id, deleteFiles: true).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(removed, Is.False);
+            Assert.That(await _downloads.GetByIdAsync(_download.Id).ConfigureAwait(false), Is.Not.Null);
+            _integration.Verify(integration => integration.RemoveDownloadAsync(
+                It.IsAny<string>(), true, It.IsAny<IReadOnlyDictionary<string, string>>(),
+                It.IsAny<CancellationToken>()), Times.Never);
+        }
+    }
+
+    [Test]
+    public async Task DeleteAsync_DeletesTheDownload_WhenTheClientNoLongerHasIt()
+    {
+        // Arrange
+        _integration.Setup(integration => integration.RemoveDownloadAsync(
+                "transfer", true, _client.Settings, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        // Act
+        var removed = await _subject.DeleteAsync(_download.Id, deleteFiles: true).ConfigureAwait(false);
+
+        // Assert
+        Assert.That(removed, Is.True);
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task BulkCancelAsync_CountsOnlyCancelledTransfers_WhenOneClientRequestFails(bool stopAlias)

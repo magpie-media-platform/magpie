@@ -10,6 +10,7 @@ using Magpie.Abstractions.Repositories;
 using Magpie.Abstractions.Security;
 using Magpie.Core.Events;
 using Magpie.Core.Observability;
+using Magpie.Core.Releases;
 using Magpie.Data;
 using Magpie.Models;
 using Magpie.Models.Arguments;
@@ -55,6 +56,20 @@ internal sealed class DownloadRepository(
     ];
 
     private readonly TimeProvider _time = timeProvider;
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyDictionary<Guid, int>> CountClientTransfersAsync(
+        CancellationToken cancellationToken = default) =>
+        await context.Downloads
+            .Where(d => d.ClientRemovedAt == null && d.DateCompleted == null &&
+                (d.Status == DownloadStatus.Grabbed || d.Status == DownloadStatus.Queued ||
+                 d.Status == DownloadStatus.Downloading || d.Status == DownloadStatus.Stalled ||
+                 d.Status == DownloadStatus.Paused))
+            .Select(d => new { d.DownloadClientId, d.ExternalId })
+            .Distinct()
+            .GroupBy(d => d.DownloadClientId)
+            .Select(group => new { ClientId = group.Key, Count = group.Count() })
+            .ToDictionaryAsync(row => row.ClientId, row => row.Count, cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<Download>> ListTransferAttemptsAsync(
@@ -935,18 +950,20 @@ internal sealed class DownloadRepository(
     {
         try
         {
-            await context.Downloads
-                .Where(download => download.Id == id)
-                .ExecuteUpdateAsync(
-                    setters => setters.SetProperty(download => download.ModifiedAt, download => download.ModifiedAt),
-                    cancellationToken)
-                .ConfigureAwait(false);
+            await LockRowsAsync(context.Downloads.Where(d => d.Id == id), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "The download repository failed to lock download {DownloadId}.", id);
             throw;
         }
+    }
+
+    private static Task<int> LockRowsAsync(IQueryable<Download> downloads, CancellationToken cancellationToken)
+    {
+        return downloads.ExecuteUpdateAsync(
+            setters => setters.SetProperty(d => d.ModifiedAt, d => d.ModifiedAt),
+            cancellationToken);
     }
 
     public async Task<BulkResult> BulkPatchAsync(
@@ -1083,23 +1100,29 @@ internal sealed class DownloadRepository(
                 async ct =>
                 {
                     var now = _time.GetUtcNow().UtcDateTime;
-                    var ids = await ResolveBulkTargetIdsAsync(action, cancellationToken).ConfigureAwait(false);
+                    var ids = await ResolveBulkTargetIdsAsync(action, ct).ConfigureAwait(false);
                     if (ids.Count == 0)
                     {
                         return new BulkResult { Count = 0 };
                     }
 
-                    affectedScope = await ListScopedContentAsync(ids, ct).ConfigureAwait(false);
-
-                    var affectedHierarchyItemIds = HierarchyItemIdsOf(affectedScope);
-
-                    deletedIds = await context.Downloads
-                        .AsNoTracking()
-                        .Where(d => ids.Contains(d.Id))
+                    var selected = context.Downloads.Where(d => ids.Contains(d.Id));
+                    var locked = await LockRowsAsync(selected, ct).ConfigureAwait(false);
+                    deletedIds = await selected
+                        .Where(d => d.ImportRecoveryState == null || DownloadStatuses.Failures.Contains(d.Status))
                         .Select(d => d.Id)
                         .ToListAsync(ct)
                         .ConfigureAwait(false);
+                    var error = deletedIds.Count == locked
+                        ? null
+                        : "Downloads whose import is still restoring files were kept. Try again when it finishes.";
+                    if (deletedIds.Count == 0)
+                    {
+                        return new BulkResult { Count = 0, Error = error };
+                    }
 
+                    affectedScope = await ListScopedContentAsync(deletedIds, ct).ConfigureAwait(false);
+                    var affectedHierarchyItemIds = HierarchyItemIdsOf(affectedScope);
                     var affected = await context.Downloads
                         .Where(d => deletedIds.Contains(d.Id))
                         .ExecuteDeleteAsync(ct)
@@ -1123,7 +1146,7 @@ internal sealed class DownloadRepository(
                         deletedByUserId,
                         ct).ConfigureAwait(false);
 
-                    return new BulkResult { Count = affected };
+                    return new BulkResult { Count = affected, Error = error };
                 },
                 cancellationToken).ConfigureAwait(false);
 
@@ -1194,7 +1217,8 @@ internal sealed class DownloadRepository(
             var values = keySet.Select(k => k.Value).Distinct().ToList();
             var downloads = await context.Downloads
                 .AsNoTracking()
-                .Include(download => download.Release)
+                .AsSplitQuery()
+                .Include(download => download.Release).ThenInclude(release => release!.IdentityKeys)
                 .Include(download => download.ReleaseIdentityKeys)
                 .Include(download => download.Scope)
                 .Where(download =>
@@ -1216,9 +1240,7 @@ internal sealed class DownloadRepository(
             [
                 .. downloads.Where(download =>
                     (download.ReleaseId is { } releaseId && releaseIds.Contains(releaseId)) ||
-                    (download.Release is { IndexerId: { } indexerId, ExternalId: { } externalId } &&
-                        sourceSet.Contains((indexerId, externalId))) ||
-                    download.ReleaseIdentityKeys.Any(identity => keySet.Contains((identity.Authority, identity.Value))))
+                    releases.Any(release => download.IsDownloadOf(release)))
             ];
         }
         catch (Exception ex)
@@ -2114,6 +2136,7 @@ internal sealed class DownloadRepository(
     public async Task<bool> MarkStuckAsync(
         Guid downloadId,
         string title,
+        DownloadStatus expectedStatus,
         DateTime inactivityAnchor,
         TimeSpan threshold,
         DateTime now,
@@ -2136,7 +2159,8 @@ internal sealed class DownloadRepository(
                         .FirstOrDefaultAsync(ct)
                         .ConfigureAwait(false);
                     var updated = await context.Downloads
-                        .Where(d => d.Id == downloadId &&
+                        .Where(d => d.Id == downloadId && d.Status == expectedStatus &&
+                            !d.HeldByPolicy && (d.LastProgressAt ?? d.CreatedAt) == inactivityAnchor &&
                             (d.Status == DownloadStatus.Downloading ||
                                 d.Status == DownloadStatus.Stalled ||
                                 d.Status == DownloadStatus.Grabbed))
@@ -2354,7 +2378,9 @@ internal sealed class DownloadRepository(
                             Operation = "DownloadCleanup",
                             EntityId = downloadId.ToString(),
                             EntityType = nameof(Download),
-                            Detail = $"Removed {title} from {clientName} during cleanup because {trigger}.",
+                            Detail = trigger == "no-client-entry"
+                                ? $"Cleanup found no client entry for {title} on {clientName}."
+                                : $"Removed {title} from {clientName} during cleanup because {trigger}.",
                             Timestamp = now,
                             UserId = userId,
                             CorrelationId = correlationId
@@ -2391,7 +2417,8 @@ internal sealed class DownloadRepository(
             var candidates = await (
                 from d in context.Downloads.AsNoTracking()
                 join c in context.DownloadClients.AsNoTracking() on d.DownloadClientId equals c.Id
-                where c.Status != IntegrationHealthStatus.Unhealthy &&
+                where !d.HeldByPolicy &&
+                    c.Status != IntegrationHealthStatus.Unhealthy &&
                     c.Status != IntegrationHealthStatus.Stale &&
                     (((d.Status == DownloadStatus.Downloading || d.Status == DownloadStatus.Grabbed) &&
                         (d.LastProgressAt ?? d.CreatedAt) < fetchingCutoff) ||
@@ -2744,7 +2771,8 @@ internal sealed class DownloadRepository(
 
                     var model = await (
                         from d in context.Downloads.AsNoTracking()
-                        where d.Id == id
+                        where d.Id == id &&
+                            (d.ImportRecoveryState == null || DownloadStatuses.Failures.Contains(d.Status))
                         select new { d.Title })
                         .FirstOrDefaultAsync(cancellationToken)
                         .ConfigureAwait(false);

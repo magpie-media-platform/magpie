@@ -73,12 +73,14 @@ internal sealed class DownloadsEndpointGroup : IApiEndpointGroup
             .WithName(nameof(DeleteDownloadAsync))
             .Produces(StatusCodes.Status204NoContent)
             .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict)
             .RequireManager();
 
         builder.MapDelete("{id:guid}/files", DeleteDownloadWithFilesAsync)
             .WithName(nameof(DeleteDownloadWithFilesAsync))
             .Produces(StatusCodes.Status204NoContent)
             .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict)
             .RequireManager();
 
         builder.MapPost("{id:guid}/cancel", CancelDownloadAsync)
@@ -158,9 +160,7 @@ internal sealed class DownloadsEndpointGroup : IApiEndpointGroup
         Guid id,
         CancellationToken cancellationToken)
     {
-        var deleted = await downloadService.DeleteAsync(id, cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        return deleted ? Results.NoContent() : Results.NotFound();
+        return await DeleteAsync(downloadService, id, false, cancellationToken).ConfigureAwait(false);
     }
 
     internal async Task<IResult> DeleteDownloadWithFilesAsync(
@@ -168,11 +168,31 @@ internal sealed class DownloadsEndpointGroup : IApiEndpointGroup
         Guid id,
         CancellationToken cancellationToken)
     {
-        var deleted = await downloadService
-            .DeleteAsync(id, deleteFiles: true, cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
+        return await DeleteAsync(downloadService, id, true, cancellationToken).ConfigureAwait(false);
+    }
 
-        return deleted ? Results.NoContent() : Results.NotFound();
+    private static async Task<IResult> DeleteAsync(
+        IDownloadService downloadService,
+        Guid id,
+        bool deleteFiles,
+        CancellationToken cancellationToken)
+    {
+        if (await downloadService.DeleteAsync(id, deleteFiles, cancellationToken).ConfigureAwait(false))
+        {
+            return Results.NoContent();
+        }
+
+        if (await downloadService.GetAsync(id, cancellationToken).ConfigureAwait(false) is null)
+        {
+            return Results.NotFound();
+        }
+
+        return Results.Problem(
+            deleteFiles
+                ? "The files are still in use, or the download client did not remove them. " +
+                    "Use Forget to delete only the record."
+                : "An import is still restoring the files of this download. Try again when it finishes.",
+            statusCode: StatusCodes.Status409Conflict);
     }
 
     internal async Task<IResult> CancelDownloadAsync(

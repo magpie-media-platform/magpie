@@ -67,6 +67,8 @@ export function useLibraryPage() {
     const bulk = useLibraryBulkActions({
         selection: selection.selection,
         bulkFilter: content.bulkFilter,
+        selectedContentType: selection.selectedContentType,
+        routeContentType: route.routeContentTypeSlug,
     });
 
     const [selectionMode, setSelectionMode] = useState(false);

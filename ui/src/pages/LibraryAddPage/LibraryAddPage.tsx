@@ -63,7 +63,15 @@ type AddTab = 'live' | 'saved';
 
 function fromProviderMetadataCandidate(candidate: ProviderMetadataCandidate): AddableCandidate {
     return {
-        key: `${candidate.providerType}:${candidate.externalIdSource}:${candidate.externalId}`,
+        key: [
+            candidate.providerType,
+            candidate.contentType,
+            candidate.level ?? '',
+            candidate.externalIdSource,
+            candidate.externalId,
+        ]
+            .map(encodeURIComponent)
+            .join(':'),
         providerType: candidate.providerType,
         externalIdSource: candidate.externalIdSource,
         externalId: candidate.externalId,

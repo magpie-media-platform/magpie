@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Magpie.Abstractions.Repositories;
+using Magpie.Core.Content;
 using Magpie.Core.Events;
 using Magpie.Models;
 using Magpie.Models.Arguments;
@@ -294,6 +295,7 @@ internal sealed class WishlistRefreshItemJob(
             candidate.ExternalIdSource,
             candidate.ExternalId,
             candidate.ContentType,
+            candidate.Level,
             cancellationToken).ConfigureAwait(false))
         {
             return false;
@@ -336,11 +338,13 @@ internal sealed class WishlistRefreshItemJob(
         string externalIdSource,
         string externalIdValue,
         string contentType,
+        string? level,
         CancellationToken cancellationToken)
     {
         var matches = await contentService.QueryAsync(
             new ContentQuery
             {
+                Level = level,
                 Criteria = new()
                 {
                     ContentHierarchyItem = new()
@@ -390,6 +394,7 @@ internal sealed class WishlistRefreshItemJob(
             sort: null,
             cancellationToken)
             .ConfigureAwait(false);
-        return matches.TotalItems > 0;
+        return matches.Items.Any(item =>
+            !item.Settings.ContainsKey(ContentHierarchyItemSettingsKeys.AddedAsParent));
     }
 }

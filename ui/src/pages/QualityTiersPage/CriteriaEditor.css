@@ -114,6 +114,18 @@
         min-width: 80px;
     }
 
+    .criteria-editor__negate {
+        display: flex;
+        align-items: center;
+        gap: var(--space-xs);
+        flex-shrink: 0;
+    }
+
+    .criteria-editor__negate-label {
+        font-size: var(--text-xs);
+        color: var(--text-secondary);
+    }
+
     .criteria-editor__remove-btn:disabled:hover {
         background-color: transparent;
         border-color: transparent;

@@ -331,6 +331,45 @@ internal sealed class ContentHierarchyItemRepository(
         }
     }
 
+    public async Task<MonitoringMode> GetDefaultMonitoringAsync(CancellationToken cancellationToken)
+    {
+        const string groupName = "monitoring";
+        const string key = "system-default";
+        var raw = await (
+            from settingsGroup in context.SettingsGroups.AsNoTracking()
+            join setting in context.Settings.AsNoTracking() on settingsGroup.Id equals setting.SettingsGroupId
+            where settingsGroup.ExtensionId == null && settingsGroup.Name == groupName && setting.Key == key
+            select setting.Value)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        if (raw is null or "1")
+        {
+            return MonitoringMode.Monitored;
+        }
+
+        if (raw == "0")
+        {
+            return MonitoringMode.Unmonitored;
+        }
+
+        if (bool.TryParse(raw, out var parsed))
+        {
+            return parsed ? MonitoringMode.Monitored : MonitoringMode.Unmonitored;
+        }
+
+        if (Enum.TryParse<MonitoringMode>(raw, out var mode) && mode.ToString() == raw)
+        {
+            return mode;
+        }
+
+        logger.LogWarning(
+            "The hierarchy item repository cannot read the global monitoring default {MonitoringDefault} and " +
+            "monitors the library by default.",
+            raw);
+        return MonitoringMode.Monitored;
+    }
+
     public async Task LockAsync(Guid contentHierarchyItemId, CancellationToken cancellationToken = default)
     {
         try
@@ -558,7 +597,7 @@ internal sealed class ContentHierarchyItemRepository(
             .AsNoTracking()
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
-        var globalMonitoring = await ResolveGlobalMonitoringAsync(cancellationToken).ConfigureAwait(false);
+        var globalMonitoring = await GetDefaultMonitoringAsync(cancellationToken).ConfigureAwait(false);
         var nodesById = nodes.ToDictionary(node => node.Id);
         var childrenByParent = (from node in nodes where node.ParentId is not null group node by node.ParentId!.Value)
             .ToDictionary(group => group.Key, group => group.Select(node => node.Id).ToList());
@@ -919,6 +958,8 @@ internal sealed class ContentHierarchyItemRepository(
                 .GroupBy(identity => (identity.ContentType, identity.Level, identity.Source));
             foreach (var scope in scopes)
             {
+                var childLevel = contentTypeRegistry.GetDefinitionFor(scope.Key.ContentType)?.LevelDefinitions
+                    .Any(level => level.Slug == scope.Key.Level && level.ParentSlug is not null) == true;
                 foreach (var values in scope.Select(identity => identity.Value).Chunk(500))
                 {
                     var matchingContainers =
@@ -932,7 +973,8 @@ internal sealed class ContentHierarchyItemRepository(
                         join contribution in context.MetadataContributions.AsNoTracking()
                             on item.MetadataContainerId equals contribution.MetadataContainerId
                         from externalId in contribution.ExternalIds
-                        where item.ParentId == null && item.ContentType.ToLower() == scope.Key.ContentType &&
+                        where item.ParentId.HasValue == childLevel &&
+                            item.ContentType.ToLower() == scope.Key.ContentType &&
                             item.Level.ToLower() == scope.Key.Level && externalId.Source != null &&
                             externalId.Source.ToLower() == scope.Key.Source &&
                             matchingContainers.Contains(item.MetadataContainerId)
@@ -1478,6 +1520,12 @@ internal sealed class ContentHierarchyItemRepository(
             var result = await transactionManager.ExecuteWithTransactionAsync(
                 async _ =>
                 {
+                    if (patch.Patch.RootFolderId?.Value is { } rootFolderId)
+                    {
+                        await ValidateRootFolderAsync(rootFolderId, targetIds, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
                     await CreateMissingTagsAsync(patch.Patch.Tags?.Add, cancellationToken).ConfigureAwait(false);
                     var now = _time.GetUtcNow().UtcDateTime;
                     foreach (var id in targetIds)
@@ -1529,6 +1577,25 @@ internal sealed class ContentHierarchyItemRepository(
         }
 
         return uri;
+    }
+
+    private async Task ValidateRootFolderAsync(
+        Guid folderId,
+        IReadOnlyList<Guid> targetIds,
+        CancellationToken cancellationToken)
+    {
+        foreach (var ids in targetIds.Chunk(AncestryBatchSize))
+        {
+            var mismatch = await context.ContentHierarchyItems
+                .Where(item => ids.Contains(item.Id) && !context.RootFolders.Any(folder =>
+                    folder.Id == folderId && folder.ContentType == item.ContentType))
+                .Select(item => item.ContentType)
+                .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+            if (mismatch is not null)
+            {
+                throw new MagpieException($"Root folder {folderId} is not configured for {mismatch}.");
+            }
+        }
     }
 
     private async Task<IReadOnlyList<Guid>> ResolveBulkTargetIdsAsync(
@@ -2646,45 +2713,6 @@ internal sealed class ContentHierarchyItemRepository(
         };
     }
 
-    private async Task<MonitoringMode> ResolveGlobalMonitoringAsync(CancellationToken cancellationToken)
-    {
-        const string groupName = "monitoring";
-        const string key = "system-default";
-        var raw = await (
-            from settingsGroup in context.SettingsGroups.AsNoTracking()
-            join setting in context.Settings.AsNoTracking() on settingsGroup.Id equals setting.SettingsGroupId
-            where settingsGroup.ExtensionId == null && settingsGroup.Name == groupName && setting.Key == key
-            select setting.Value)
-            .FirstOrDefaultAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        if (raw is null or "1")
-        {
-            return MonitoringMode.Monitored;
-        }
-
-        if (raw == "0")
-        {
-            return MonitoringMode.Unmonitored;
-        }
-
-        if (bool.TryParse(raw, out var parsed))
-        {
-            return parsed ? MonitoringMode.Monitored : MonitoringMode.Unmonitored;
-        }
-
-        if (Enum.TryParse<MonitoringMode>(raw, out var mode) && mode.ToString() == raw)
-        {
-            return mode;
-        }
-
-        logger.LogWarning(
-            "The hierarchy item repository cannot read the global monitoring default {MonitoringDefault} and " +
-            "monitors the library by default.",
-            raw);
-        return MonitoringMode.Monitored;
-    }
-
     private async Task<IReadOnlyList<EffectiveNode>> ListEffectiveNodesAsync(
         EffectiveValueTrigger trigger,
         CancellationToken cancellationToken)
@@ -2813,7 +2841,7 @@ internal sealed class ContentHierarchyItemRepository(
             model.EffectiveQualityTierListId);
         nodesById[ownNode.Id] = ownNode;
         await AddAncestorNodesAsync(nodesById, cancellationToken).ConfigureAwait(false);
-        var globalMonitoring = await ResolveGlobalMonitoringAsync(cancellationToken).ConfigureAwait(false);
+        var globalMonitoring = await GetDefaultMonitoringAsync(cancellationToken).ConfigureAwait(false);
         var values = ResolveEffectiveValues(ownNode, nodesById, rootFolders, globalMonitoring, contentTypeRegistry);
         if (values.RootFolderId is null)
         {

@@ -28,6 +28,11 @@ public interface IDownloadRepository :
     Task LockAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Counts unfinished client transfers once per external id, excluding completed and removed entries.
+    /// </summary>
+    Task<IReadOnlyDictionary<Guid, int>> CountClientTransfersAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Lists attempts that refer to the same client transfer as a download, ordered by id.
     /// </summary>
     /// <param name="id">The id of the download whose client transfer to match</param>
@@ -352,6 +357,7 @@ public interface IDownloadRepository :
     /// </summary>
     /// <param name="downloadId">The id of the download</param>
     /// <param name="title">The title of the download</param>
+    /// <param name="expectedStatus">The status that the download must still have</param>
     /// <param name="inactivityAnchor">The UTC time of the last activity</param>
     /// <param name="threshold">The time limit that the download passed</param>
     /// <param name="now">The UTC time to record</param>
@@ -361,6 +367,7 @@ public interface IDownloadRepository :
     Task<bool> MarkStuckAsync(
         Guid downloadId,
         string title,
+        DownloadStatus expectedStatus,
         DateTime inactivityAnchor,
         TimeSpan threshold,
         DateTime now,

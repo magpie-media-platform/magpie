@@ -361,6 +361,117 @@ public sealed class ReleaseEvaluationServiceTests
         }
     }
 
+    [TestCase(5)]
+    [TestCase(null)]
+    public async Task CreateEvaluationContextAsync_UsesTheBestCurrentFile_WhenTheReconciledRankIsStale(
+        int? reconciledRank)
+    {
+        // Arrange
+        var listId = Guid.NewGuid();
+        _show.EffectiveQualityTierListId = listId;
+        _show.ContentItem = new ContentItem
+        {
+            ContentHierarchyItemId = _show.Id,
+            MediaReconciledAt = DateTime.UtcNow,
+            CurrentFileQualityRank = reconciledRank,
+            MediaFiles =
+            {
+                new MediaFile { FilePath = "A.720p.PROPER-OLD.mkv", FileKind = "Video" },
+                new MediaFile { FilePath = "A.BluRay.srt", FileKind = "Subtitle" }
+            },
+            CoveringMediaFiles =
+            {
+                new MediaFile { FilePath = "B.WEB-DL-NEW.mkv", FileKind = "Video" },
+                new MediaFile { FilePath = "C.HDTV.PROPER-OTHER.mkv", FileKind = "Video" }
+            }
+        };
+        _qualityTierLists.Setup(repository => repository.GetByIdAsync(listId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new QualityTierList
+            {
+                Id = listId,
+                Name = "Current tiers",
+                UpgradeAllowed = true,
+                QualityTierRanks =
+                [
+                    .. from tier in new (int Ordinal, string Name)[]
+                    {
+                        (1, "BluRay"), (2, "WEB-DL"), (3, "HDTV"), (5, "720p")
+                    }
+                    select new QualityTierListRank
+                    {
+                        Ordinal = tier.Ordinal,
+                        IsCutoff = tier.Ordinal == 1,
+                        QualityTier = new QualityTier
+                        {
+                            Name = tier.Name,
+                            Criteria = new QualityTierCriteria
+                            {
+                                And =
+                                [
+                                    new DictionaryCriteria<PropertyCriterion<string>>
+                                    {
+                                        Items = new Dictionary<string, PropertyCriterion<string>>
+                                        {
+                                            ["Title"] = new()
+                                            {
+                                                Operator = CriteriaValueOperator.ContainsString,
+                                                Value = tier.Name
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                ]
+            });
+        var downgrade = new Release { Protocol = "torrent", Title = "Show.HDTV-GRP" };
+        var upgrade = new Release { Protocol = "torrent", Title = "Show.BluRay-GRP" };
+
+        // Act
+        var context = await _subject.CreateEvaluationContextAsync(_show.Id).ConfigureAwait(false);
+        var worse = await _subject.ScoreForContentAsync(downgrade, _show.Id, context.CurrentFileQualityRank)
+            .ConfigureAwait(false);
+        var better = await _subject.ScoreForContentAsync(upgrade, _show.Id, context.CurrentFileQualityRank)
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.CurrentFileQualityRank, Is.EqualTo(2));
+            Assert.That(context.CurrentFileGroup, Is.EqualTo("NEW"));
+            Assert.That(context.CurrentFileRevision?.Version, Is.EqualTo(1));
+            Assert.That(_subject.IsAcceptableUpgradeOverCurrentFile(worse!, downgrade, context), Is.False);
+            Assert.That(_subject.IsAcceptableUpgradeOverCurrentFile(better!, upgrade, context), Is.True);
+        }
+    }
+
+    [Test]
+    public async Task CreateEvaluationContextAsync_UsesTheNewTierList_WhenTheTierListOfTheItemChanges()
+    {
+        // Arrange
+        var oldListId = Guid.NewGuid();
+        var newListId = Guid.NewGuid();
+        _qualityTierLists.Setup(repository => repository.GetByIdAsync(oldListId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new QualityTierList { Id = oldListId, Name = "Old tiers" });
+        _qualityTierLists.Setup(repository => repository.GetByIdAsync(newListId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new QualityTierList { Id = newListId, Name = "New tiers" });
+        _show.EffectiveQualityTierListId = oldListId;
+        _show.ContentItem = new ContentItem
+        {
+            ContentHierarchyItemId = _show.Id,
+            MediaReconciledAt = DateTime.UtcNow
+        };
+        await _subject.CreateEvaluationContextAsync(_show.Id).ConfigureAwait(false);
+        _show.EffectiveQualityTierListId = newListId;
+
+        // Act
+        var context = await _subject.CreateEvaluationContextAsync(_show.Id).ConfigureAwait(false);
+
+        // Assert
+        Assert.That(context.QualityTierList?.Id, Is.EqualTo(newListId));
+    }
+
     [Test]
     public async Task CreateEvaluationContextAsync_UsesReconciledQuality_WhenHistoricalDownloadsExist()
     {

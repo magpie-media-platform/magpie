@@ -36,8 +36,6 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
     private const string BackupExtension = ".dump";
     private const string MetadataExtension = ".json";
     private const string RestoreMarkerFileName = "restore-pending.json";
-    private const string RestoreDatabaseSuffix = "_restore";
-    private const string PreviousDatabaseSuffix = "_previous";
     private const string BackupIdFormat = "yyyyMMdd_HHmmss";
     private const string DumpTool = "pg_dump";
     private const string RestoreTool = "pg_restore";
@@ -93,8 +91,7 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
         CancellationToken cancellationToken = default)
     {
         var applied = await context.Database.GetAppliedMigrationsAsync(cancellationToken).ConfigureAwait(false);
-        var newest = context.Database.GetMigrations().Max(StringComparer.Ordinal);
-        return [.. applied.Where(migration => string.CompareOrdinal(migration, newest) > 0)];
+        return context.Database.GetNewerMigrations(applied);
     }
 
     public async Task<string> BackupAsync(BackupCreateOptions options, CancellationToken cancellationToken = default)
@@ -157,9 +154,15 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
         }
 
         await RunToolAsync(RestoreTool, ["--list", path], cancellationToken).ConfigureAwait(false);
+        var restoreId = Guid.NewGuid();
         await WriteJsonAsync(
             GetRestoreMarkerPath(),
-            new RestoreMarker { BackupId = backupId },
+            new RestoreMarker
+            {
+                BackupId = backupId,
+                RestoreDatabase = $"magpie_restore_{restoreId:N}",
+                PreviousDatabase = $"magpie_previous_{restoreId:N}"
+            },
             cancellationToken).ConfigureAwait(false);
 
         logger.LogInformation("Staged backup {BackupId} for restore at next host startup.", backupId);
@@ -176,29 +179,34 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
         }
 
         var marker = await ReadJsonAsync<RestoreMarker>(markerPath, cancellationToken).ConfigureAwait(false);
-        var path = marker is null
-            ? null
-            : await GetBackupFilePathAsync(marker.BackupId, cancellationToken).ConfigureAwait(false);
-        if (marker is null || path is null)
+        if (marker is null)
         {
-            logger.LogError(
-                "Restore marker {MarkerPath} does not identify an available backup; restore stopped.",
-                markerPath);
+            logger.LogError("Restore marker {MarkerPath} is unreadable; restore stopped.", markerPath);
             File.Delete(markerPath);
             return false;
         }
 
         var database = GetDatabaseName();
-        var restoreDatabase = database + RestoreDatabaseSuffix;
-        var previousDatabase = database + PreviousDatabaseSuffix;
+        var restoreDatabase = marker.RestoreDatabase;
+        var previousDatabase = marker.PreviousDatabase;
+        await DropDatabaseAsync(restoreDatabase, cancellationToken).ConfigureAwait(false);
+        await DropDatabaseAsync(previousDatabase, cancellationToken).ConfigureAwait(false);
+
+        var path = await GetBackupFilePathAsync(marker.BackupId, cancellationToken).ConfigureAwait(false);
+        if (path is null)
+        {
+            logger.LogError("Backup {BackupId} is not available; restore stopped.", marker.BackupId);
+            File.Delete(markerPath);
+            return false;
+        }
+
+        var ownsRestoreDatabase = false;
 
         logger.LogInformation("Applying restore of backup {BackupId}.", marker.BackupId);
         NpgsqlConnection.ClearAllPools();
 
         try
         {
-            await DropDatabaseAsync(restoreDatabase, cancellationToken).ConfigureAwait(false);
-            await DropDatabaseAsync(previousDatabase, cancellationToken).ConfigureAwait(false);
             var createSql = (string)(await ExecuteAsync(
                 MaintenanceDatabase,
                 CreateRestoreDatabaseSql,
@@ -208,22 +216,15 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
                 ],
                 cancellationToken).ConfigureAwait(false))[0][0];
             await ExecuteAsync(MaintenanceDatabase, createSql, [], cancellationToken).ConfigureAwait(false);
+            ownsRestoreDatabase = true;
             await RunToolAsync(
                 RestoreTool,
                 ["--no-owner", "--exit-on-error", $"--dbname={restoreDatabase}", path],
                 cancellationToken).ConfigureAwait(false);
 
-            var knownMigrations = context.Database.GetMigrations().ToHashSet(StringComparer.Ordinal);
-            var unknown = (await ExecuteAsync(restoreDatabase, AppliedMigrationsSql, [], cancellationToken)
-                    .ConfigureAwait(false))
-                .Select(row => (string)row[0])
-                .Where(migration => !knownMigrations.Contains(migration))
-                .ToArray();
-            if (unknown.Length > 0)
-            {
-                throw new InvalidOperationException(
-                    $"The restored database contains unknown migrations: {string.Join(", ", unknown)}.");
-            }
+            var applied = await ExecuteAsync(restoreDatabase, AppliedMigrationsSql, [], cancellationToken)
+                .ConfigureAwait(false);
+            context.Database.ValidateRestoreMigrations([.. applied.Select(row => (string)row[0])]);
 
             await ExecuteAsync(
                 MaintenanceDatabase,
@@ -237,6 +238,7 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
                 """,
                 [new("database", database)],
                 cancellationToken).ConfigureAwait(false);
+            ownsRestoreDatabase = false;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -245,12 +247,25 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
                 "Restore of backup {BackupId} failed; the original database is unchanged.",
                 marker.BackupId);
             File.Delete(markerPath);
-            await DropDatabaseAsync(restoreDatabase, cancellationToken).ConfigureAwait(false);
             return false;
         }
+        finally
+        {
+            if (ownsRestoreDatabase)
+            {
+                await TryDropDatabaseAsync(restoreDatabase, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
 
-        File.Delete(markerPath);
-        await DropDatabaseAsync(previousDatabase, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            File.Delete(markerPath);
+        }
+        finally
+        {
+            await TryDropDatabaseAsync(previousDatabase, CancellationToken.None).ConfigureAwait(false);
+        }
+
         logger.LogInformation("Applied restore of backup {BackupId}.", marker.BackupId);
 
         return true;
@@ -490,13 +505,18 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
 
     private async Task DropDatabaseAsync(string database, CancellationToken cancellationToken)
     {
+        await ExecuteAsync(
+            MaintenanceDatabase,
+            $"DROP DATABASE IF EXISTS {Quote(database)} WITH (FORCE)",
+            [],
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task TryDropDatabaseAsync(string database, CancellationToken cancellationToken)
+    {
         try
         {
-            await ExecuteAsync(
-                MaintenanceDatabase,
-                $"DROP DATABASE IF EXISTS {Quote(database)} WITH (FORCE)",
-                [],
-                cancellationToken).ConfigureAwait(false);
+            await DropDatabaseAsync(database, cancellationToken).ConfigureAwait(false);
         }
         catch (MagpieException ex)
         {
@@ -621,5 +641,9 @@ internal sealed partial class PostgreSqlDatabaseManagementProvider(
     private sealed record RestoreMarker
     {
         public required string BackupId { get; init; }
+
+        public required string RestoreDatabase { get; init; }
+
+        public required string PreviousDatabase { get; init; }
     }
 }

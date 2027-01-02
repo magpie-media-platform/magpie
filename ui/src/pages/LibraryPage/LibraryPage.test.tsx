@@ -342,7 +342,10 @@ describe('LibraryPage', () => {
         mockBulkDeleteContent.mockResolvedValue({ count: 0, error: null });
         mockUseBulkDeletePreview.mockReturnValue({ data: undefined, error: null, isLoading: false, isError: false });
         mockUseRootFolders.mockReturnValue({
-            folders: [{ id: 'root-1', name: 'Movies', path: '/media/movies', contentType: 'movies' }],
+            folders: [
+                { id: 'root-1', name: 'Movies', path: '/media/movies', contentType: 'movie' },
+                { id: 'root-2', name: 'TV Shows', path: '/media/tv', contentType: 'tv' },
+            ],
         });
         mockUseQualityTierLists.mockReturnValue({
             tierLists: [{ id: 'tier-1', name: 'HD-1080p', mimeTypes: [] }],
@@ -1383,24 +1386,47 @@ describe('LibraryPage', () => {
             expect(within(dialog).getByRole('button', { name: /^Delete$/ })).toBeDisabled();
         });
 
-        it('assigns a root folder to the selection via the picker', async () => {
+        it('offers only movie folders when assigning a root to a movie', async () => {
             const user = userEvent.setup();
             renderLibraryPage();
 
-            await user.click(screen.getByLabelText('Select Breaking Bad'));
+            await user.click(screen.getByLabelText('Select Dune: Part Two'));
             const button = await waitFor(
                 () => document.querySelector('[data-action="bulk-root-folder"]') as HTMLElement,
             );
             await user.click(button);
 
             await user.click(await screen.findByTestId('bulk-value-picker__select'));
+            expect(screen.queryByRole('option', { name: /TV Shows/ })).not.toBeInTheDocument();
             await user.click(await screen.findByRole('option', { name: /Movies/ }));
             await user.click(screen.getByRole('button', { name: /Apply/i }));
 
             await waitFor(() => expect(mockBulkPatchContent).toHaveBeenCalledTimes(1));
             const payload = mockBulkPatchContent.mock.calls[0][0];
             expect(payload.patch).toEqual({ rootFolderId: { value: 'root-1' } });
-            expect(payload.ids).toEqual(['content-1']);
+            expect(payload.ids).toEqual(['content-3']);
+        });
+
+        it('allows only inheritance when selected items have different content types', async () => {
+            const user = userEvent.setup();
+            renderLibraryPage();
+
+            await user.click(screen.getByLabelText('Select Breaking Bad'));
+            await user.click(screen.getByLabelText('Select Dune: Part Two'));
+            await user.click(document.querySelector('[data-action="bulk-root-folder"]') as HTMLElement);
+
+            expect(await screen.findByText(/No root folder applies to every selected item/)).toBeInTheDocument();
+            await user.click(await screen.findByTestId('bulk-value-picker__select'));
+            expect(screen.getAllByRole('option')).toHaveLength(1);
+            await user.click(screen.getByRole('option', { name: /Inherit/ }));
+            await user.click(screen.getByRole('button', { name: /Apply/i }));
+
+            await waitFor(() =>
+                expect(mockBulkPatchContent).toHaveBeenCalledWith({
+                    ids: ['content-1', 'content-3'],
+                    patch: { rootFolderId: { value: null } },
+                }),
+            );
         });
 
         it('resets the quality profile to inherit (null) via the picker', async () => {
@@ -1731,6 +1757,7 @@ describe('LibraryPage', () => {
             expect(payload.ids).toBeUndefined();
             expect(payload.patch).toEqual({ monitoring: { value: 'Monitored' } });
             expect(payload.filter).toBe('ParentId null');
+            expect(payload.topLevelOnly).toBe(true);
         });
 
         it('refuses to widen the target set when a row is deselected inside a select-all', async () => {
@@ -1769,6 +1796,7 @@ describe('LibraryPage', () => {
             expect(payload.ids).toBeUndefined();
             expect(payload.patch).toEqual({ tags: { add: ['Favorites'] } });
             expect(payload.filter).toBe('ParentId null');
+            expect(payload.topLevelOnly).toBe(true);
         });
 
         it('shows the full cross-page count in the Assign Tags header', async () => {

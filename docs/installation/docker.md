@@ -51,10 +51,11 @@ docker rm magpie
 docker run -d --name magpie --restart unless-stopped \
   -p 127.0.0.1:8080:8080 \
   -v magpie-data:/app/data \
+  --mount type=bind,source=/srv/media,target=/media \
   ghcr.io/magpie-media-platform/magpie:VERSION
 ```
 
-[Upgrade verification](../administration/maintenance.md#verifying-the-upgrade) follows.
+Use the same `--mount` line as before, so that Magpie finds your media in the same place. Then [verify the upgrade](../administration/maintenance.md#verifying-the-upgrade).
 
 ---
 

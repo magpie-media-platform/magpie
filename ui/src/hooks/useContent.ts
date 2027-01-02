@@ -362,7 +362,7 @@ export function useSetQualityTierList() {
     });
 }
 
-async function fetchContentList(
+export async function fetchContentList(
     params?: ContentQueryParams,
     signal?: AbortSignal,
 ): Promise<PagedContentHierarchyItems> {

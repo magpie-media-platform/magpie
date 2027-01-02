@@ -20,7 +20,9 @@ internal sealed class ContentMetadataProvider(
     ICoverArtArchiveClient coverClient,
     IQueryCoordinator cache,
     TimeProvider timeProvider,
-    ILogger<ContentMetadataProvider> logger) : IContentHierarchyMetadataRelationshipProvider
+    ILogger<ContentMetadataProvider> logger) :
+    IContentHierarchyMetadataRelationshipProvider,
+    IContentHierarchyMetadataPathProvider
 {
     private const int BrowseLimit = 100;
     private const int MaximumReleaseGroups = 500;
@@ -31,6 +33,83 @@ internal sealed class ContentMetadataProvider(
     public string ProviderType => Constants.ProviderType;
 
     public IEnumerable<string> SupportedContentTypes => [Constants.ContentTypeSlug];
+
+    public async Task<IReadOnlyList<ChildHierarchyDefinition>> GetHierarchyPathAsync(
+        string contentType,
+        string level,
+        string externalIdKey,
+        string externalId,
+        CancellationToken cancellationToken = default)
+    {
+        if (contentType != Constants.ContentTypeSlug || externalIdKey != Constants.ProviderType ||
+            level is not (Constants.AlbumLevelSlug or Constants.TrackLevelSlug) ||
+            !Guid.TryParse(externalId, out var id))
+        {
+            return [];
+        }
+
+        var mbid = id.ToString("D");
+        var settings = await settingsResolver.ResolveAsync(cancellationToken).ConfigureAwait(false);
+        ChildHierarchyDefinition? track = null;
+        ReleaseGroupDto? group;
+        if (level == Constants.TrackLevelSlug)
+        {
+            var entity = await GetEntityAsync(
+                EntityKind.Recording, mbid, settings, required: true, cancellationToken, LookupCapability.Releases)
+                .ConfigureAwait(false);
+            var selected = entity?.Recording?.Releases.SelectRepresentativeRelease();
+            if (selected?.Id is not { } releaseId)
+            {
+                return [];
+            }
+
+            var releaseEntity = await GetEntityAsync(
+                EntityKind.Release, releaseId, settings, required: true, cancellationToken).ConfigureAwait(false);
+            var release = releaseEntity?.Release;
+            if (release?.ReleaseGroup is not { } releaseGroup)
+            {
+                return [];
+            }
+
+            group = releaseGroup with { ArtistCredit = releaseGroup.ArtistCredit ?? release.ArtistCredit };
+            track = release.TrackChildren().FirstOrDefault(child =>
+                child.InitialContribution!.ExternalIds.Any(value =>
+                    value.Source == Constants.ProviderType && value.Value == mbid));
+            if (track is null)
+            {
+                return [];
+            }
+        }
+        else
+        {
+            var entity = await GetEntityAsync(
+                EntityKind.ReleaseGroup, mbid, settings, required: true, cancellationToken).ConfigureAwait(false);
+            group = entity?.ReleaseGroup;
+        }
+
+        if (group is null || group.ArtistCredit?.FirstOrDefault()?.Artist is not { } artist ||
+            !Guid.TryParse(artist.Id, out var artistId) || string.IsNullOrWhiteSpace(artist.Name))
+        {
+            return [];
+        }
+
+        var album = new[] { group }.ReleaseGroupChildren().SingleOrDefault();
+        if (album is null)
+        {
+            return [];
+        }
+
+        var artistMbid = artistId.ToString("D");
+        var root = new ChildHierarchyDefinition
+        {
+            Level = Constants.ArtistLevelSlug,
+            Name = artist.Name,
+            Slug = artistMbid,
+            ExternalIds = new Dictionary<string, string> { [Constants.ProviderType] = artistMbid },
+            InitialContribution = artist.ArtistContribution(timeProvider.GetUtcNow().UtcDateTime)
+        };
+        return track is null ? [root, album] : [root, album, track];
+    }
 
     public async Task<ContentHierarchyMetadataResult?> TryGetMetadataAsync(
         MetadataFetchRequest request,
@@ -424,9 +503,16 @@ internal sealed class ContentMetadataProvider(
         string mbid,
         Settings settings,
         bool required,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        LookupCapability capabilities = LookupCapability.None)
     {
-        var key = new EntityCacheKey { Kind = kind, Mbid = mbid, Profile = LookupProfile.Hydration };
+        var key = new EntityCacheKey
+        {
+            Kind = kind,
+            Mbid = mbid,
+            Profile = LookupProfile.Hydration,
+            Capabilities = capabilities
+        };
         var fetched = await cache.GetEntityAsync(
             key,
             token => client.GetEntityAsync(key, settings, token),

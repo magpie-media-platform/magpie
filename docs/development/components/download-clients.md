@@ -4,7 +4,9 @@
 
 A download client integration lets Magpie hand a [release](../../using/search-and-download.md) to an [external download client](../../administration/storage-and-services.md#service-roles) and follow the transfer. You write one to support a client protocol Magpie does not already speak. Implement `IDownloadClientIntegration`, with a `ProviderType`, the `SupportedProtocols` it handles, and a [`SettingsSchema`](settings.md). `DisplayName` defaults to `ProviderType`.
 
-Magpie sends a release only to a configured client whose integration lists the release's `Protocol` in `SupportedProtocols`, ignoring case. It tries enabled clients that are not `Unhealthy`, in order of priority and then name. Once a client accepts a release, the external download ID it returns is how Magpie follows the transfer and later asks to pause or remove it.
+Magpie sends a release only to an enabled client that is not `Unhealthy` and lists the release's `Protocol` in `SupportedProtocols`, ignoring case. For each source it prefers the client with the fewest unfinished Magpie transfers, including queued, paused and stalled transfers and grabs in progress. Completed transfers, including those still seeding, do not count. Ties go to the least recently selected client in this instance, with priority and name determining the initial order.
+
+If a client rejects the grab, Magpie can try another eligible client. If the outcome is unknown, it stops to avoid duplicate downloads. Once a client accepts a release, Magpie follows the transfer by its external download ID. Balancing does not move existing downloads.
 
 ## Submission and polling
 
@@ -35,7 +37,9 @@ return new DownloadInfo
 
 `ProgressPercent` runs from 0 to 100, so half done is `50`, and null means unknown. Job progress through `IProgressReporter` is a fraction instead, so [do not copy one scale into the other](../using-built-in-services.md#submitting-a-job-and-report-progress). `OutputPath` is the path in the client's environment, or null until known. Magpie applies the configured [remote path mappings](../../administration/storage-and-services.md#remote-paths) to reach it, and [import](../../using/search-and-download.md#following-completion) needs a nonempty path Magpie can reach, so never invent a host path. Use `StatusReason` to explain a state.
 
-Set `HeldByPolicy` when a client policy holds the task. Magpie then keeps polling the imported download, and the **Download cleanup** job does not remove it. To let administrators turn this wait off, declare `DownloadClientSettingsKeys.HonorClientHoldPolicy` from `Magpie.Models` in `SettingsSchema`. A successful forced start clears Magpie's recorded hold flag.
+Set `HeldByPolicy` while the client must keep the task, such as while it seeds or checks the files. Magpie does not treat a held download as stuck.
+
+After import, Magpie keeps polling the download, and the **Download cleanup** job does not remove it until the hold ends and the client reports it complete. To let administrators turn this wait off, declare `DownloadClientSettingsKeys.HonorClientHoldPolicy` from `Magpie.Models` in `SettingsSchema`. A successful forced start clears Magpie's recorded hold flag.
 
 The [qBittorrent integration](../../../src/Magpie.Extensions.Qbittorrent/QbittorrentDownloadClientIntegration.cs) is a complete example.
 
@@ -84,14 +88,14 @@ An ordinary running state does not confirm a forced start. If a control response
 
 Honor `deleteFiles` in `RemoveDownloadAsync`. Magpie calls it from these actions.
 
-| Action | `deleteFiles` | If it returns `false` or throws |
+| Action | `deleteFiles` | If it throws |
 | --- | --- | --- |
-| **Stop** on the **Downloads** page | `false` | A `false` is ignored and the download is marked `Cancelled`. An exception leaves it active. |
+| **Stop** on the **Downloads** page | `false` | The download stays active. |
 | **Forget** on the **Downloads** page | Not called | Magpie deletes its own record only. |
 | **Remove** on the **Downloads** page | `true` | The removal fails and Magpie keeps the record. |
 | **Download cleanup** job | The client's **Delete files from client** setting, on by default | Magpie keeps the download and tries again on the next run. |
 
-Return false when the download was not found. If a removal response is lost, propagate the error unless the client can confirm the removal, including file deletion when it was requested. A later call that finds no task returns false, which does not by itself confirm the files are gone.
+Return false only when the download was not found, which Magpie treats as removed. Throw when the client refuses. If a removal response is lost, propagate the error unless the client can confirm the removal, including file deletion when it was requested. A later call that finds no task returns false, which does not by itself confirm the files are gone.
 
 ## Failures and repeated calls
 
@@ -99,7 +103,7 @@ Throw `ReleasePayloadRejectedException` only when the client certainly added no 
 
 Only `ReleasePayloadRejectedException` lets Magpie fall back to another client. Any other submission exception, including a connection failure, stops the fallback and records `Faulted`. The **Release download item** [job](jobs.md) uses the `Fail` failure policy, so the runtime does not replay it, but later acquisition or manual requests can submit the same release again. Submission is therefore not exactly-once, and if the client supports task lookup or duplicate detection, use it to resolve an uncertain result before submitting again. Propagate cancellation even if the client already accepted the submission, since it can happen before Magpie saves a tracking record.
 
-Override `GetDownloadsAsync` when the client can return several statuses at once. The default removes duplicate IDs, calls `GetDownloadAsync` for each, and records individual failures, and one inaccessible download must not turn into success for the whole batch. If the client confirms a task is absent, report `Failed` with the requested `ExternalId` and a `StatusReason`, as qBittorrent does, so refresh records `Faulted`. Do not infer `Cancelled` from absence, and do not return null. If a lookup fails, propagate the exception. If the whole batch throws, Magpie skips that client for this refresh, leaves each ID's last state alone, and polls again at the next scheduled refresh, every minute by default.
+Override `GetDownloadsAsync` when the client can return several statuses at once. The default removes duplicate IDs, calls `GetDownloadAsync` for each, and records individual failures, and one inaccessible download must not turn into success for the whole batch. If the client confirms a task is absent, report `Failed` with the requested `ExternalId` and a `StatusReason`, as qBittorrent does, so refresh records `Faulted`. Do not infer `Cancelled` from absence, and do not return null. A blank or malformed response body does not confirm absence, so treat it as a failed lookup. If the whole batch throws, Magpie skips that client for this refresh, leaves each ID's last state alone, and polls again at the next scheduled refresh, every minute by default.
 
 For pause, resume, forced start, and removal, Magpie makes one call with no immediate retry. Retry reads within bounded limits if you like, and repeat a write only when the protocol or confirmed state makes repeating safe.
 

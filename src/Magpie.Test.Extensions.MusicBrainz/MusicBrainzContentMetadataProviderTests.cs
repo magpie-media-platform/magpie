@@ -24,9 +24,15 @@ namespace Magpie.Test.Extensions.MusicBrainz;
 [TestFixture]
 public class MusicBrainzContentMetadataProviderTests
 {
+    private const string ArtistId = "11111111-1111-4111-8111-111111111111";
+    private const string ReleaseGroupId = "22222222-2222-4222-8222-222222222222";
+    private const string ReleaseId = "33333333-3333-4333-8333-333333333333";
+    private const string TrackId = "44444444-4444-4444-8444-444444444444";
+    private const string RecordingId = "55555555-5555-4555-8555-555555555555";
+
     private Mock<IMusicBrainzClient> _client = null!;
     private Mock<ICoverArtArchiveClient> _coverClient = null!;
-    private IContentHierarchyMetadataProvider _subject = null!;
+    private ContentMetadataProvider _subject = null!;
 
     public static IEnumerable<TestCaseData> UnresolvedTrackAncestors()
     {
@@ -108,6 +114,153 @@ public class MusicBrainzContentMetadataProviderTests
             cache.Object,
             new FakeTimeProvider(new DateTimeOffset(2026, 7, 13, 0, 0, 0, TimeSpan.Zero)),
             NullLogger<ContentMetadataProvider>.Instance);
+    }
+
+    [Test]
+    public async Task GetHierarchyPathAsync_ReturnsTheArtistAndTheAlbum_WhenTheLevelIsAlbum()
+    {
+        // Arrange
+        _client
+            .Setup(client => client.GetEntityAsync(
+                It.Is<EntityCacheKey>(key => key.Kind == EntityKind.ReleaseGroup && key.Mbid == ReleaseGroupId),
+                It.IsAny<Settings>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FetchResult<EntityResponseDto>
+            {
+                Outcome = FetchOutcome.Success,
+                Value = new EntityResponseDto
+                {
+                    ReleaseGroup = new ReleaseGroupDto
+                    {
+                        Id = ReleaseGroupId,
+                        Title = "Album",
+                        ArtistCredit =
+                        [
+                            new ArtistCreditDto { Artist = new ArtistDto { Id = ArtistId, Name = "Artist" } }
+                        ]
+                    }
+                }
+            });
+
+        // Act
+        var path = await _subject.GetHierarchyPathAsync("music", "album", "musicbrainz", ReleaseGroupId)
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(path.Select(item => item.Level), Is.EqualTo(["artist", "album"]));
+            Assert.That(path[0].Name, Is.EqualTo("Artist"));
+            Assert.That(path.Select(item => item.ExternalIds["musicbrainz"]), Is.EqualTo([ArtistId, ReleaseGroupId]));
+        }
+    }
+
+    [Test]
+    public async Task GetHierarchyPathAsync_ReturnsTheTrackOfTheRecordingWithItsParents_WhenTheLevelIsTrack()
+    {
+        // Arrange
+        _client
+            .Setup(client => client.GetEntityAsync(
+                It.Is<EntityCacheKey>(key => key.Kind == EntityKind.Recording && key.Mbid == RecordingId),
+                It.IsAny<Settings>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FetchResult<EntityResponseDto>
+            {
+                Outcome = FetchOutcome.Success,
+                Value = new EntityResponseDto
+                {
+                    Recording = new RecordingDto
+                    {
+                        Id = RecordingId,
+                        Releases = [new ReleaseDto { Id = ReleaseId, Status = "Official" }]
+                    }
+                }
+            });
+        _client
+            .Setup(client => client.GetEntityAsync(
+                It.Is<EntityCacheKey>(key => key.Kind == EntityKind.Release && key.Mbid == ReleaseId),
+                It.IsAny<Settings>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FetchResult<EntityResponseDto>
+            {
+                Outcome = FetchOutcome.Success,
+                Value = new EntityResponseDto
+                {
+                    Release = new ReleaseDto
+                    {
+                        Id = ReleaseId,
+                        ArtistCredit =
+                        [
+                            new ArtistCreditDto { Artist = new ArtistDto { Id = ArtistId, Name = "Artist" } }
+                        ],
+                        ReleaseGroup = new ReleaseGroupDto { Id = ReleaseGroupId, Title = "Album" },
+                        Media =
+                        [
+                            new MediumDto
+                            {
+                                Tracks =
+                                [
+                                    new TrackDto
+                                    {
+                                        Id = "66666666-6666-4666-8666-666666666666",
+                                        Position = 1,
+                                        Title = "Other",
+                                        Recording = new RecordingDto { Id = "77777777-7777-4777-8777-777777777777" }
+                                    },
+                                    new TrackDto
+                                    {
+                                        Id = TrackId,
+                                        Position = 2,
+                                        Title = "Selected",
+                                        Recording = new RecordingDto { Id = RecordingId }
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                }
+            });
+
+        // Act
+        var path = await _subject.GetHierarchyPathAsync("music", "track", "musicbrainz", RecordingId)
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(path.Select(item => item.Level), Is.EqualTo(["artist", "album", "track"]));
+            Assert.That(path[2].Slug, Is.EqualTo(TrackId));
+            Assert.That(path[2].Ordinal, Is.EqualTo(2));
+            Assert.That(
+                path[2].InitialContribution!.ExternalIds.Select(id => id.Value),
+                Is.EqualTo([TrackId, RecordingId]));
+        }
+    }
+
+    [Test]
+    public async Task GetHierarchyPathAsync_ReturnsNothing_WhenTheRecordingHasNoRelease()
+    {
+        // Arrange
+        _client
+            .Setup(client => client.GetEntityAsync(
+                It.Is<EntityCacheKey>(key => key.Kind == EntityKind.Recording && key.Mbid == RecordingId),
+                It.IsAny<Settings>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FetchResult<EntityResponseDto>
+            {
+                Outcome = FetchOutcome.Success,
+                Value = new EntityResponseDto
+                {
+                    Recording = new RecordingDto { Id = RecordingId, Releases = [] }
+                }
+            });
+
+        // Act
+        var path = await _subject.GetHierarchyPathAsync("music", "track", "musicbrainz", RecordingId)
+            .ConfigureAwait(false);
+
+        // Assert
+        Assert.That(path, Is.Empty);
     }
 
     [TestCase(500)]
@@ -678,7 +831,7 @@ public class MusicBrainzContentMetadataProviderTests
             Assert.That(contribution.Duration, Is.EqualTo(TimeSpan.FromSeconds(201)));
             Assert.That(
                 contribution.ExternalIds.Select(identifier => identifier.Value),
-                Is.EqualTo(["63a9abaa-7b6c-4290-83e7-828de5802e7e"]));
+                Is.EqualTo(["63a9abaa-7b6c-4290-83e7-828de5802e7e", "e3063748-d1cb-450a-b35b-fa17446a9a6b"]));
             Assert.That(contribution.PublishDate, Is.EqualTo(new DateTime(2019, 5, 3)));
             Assert.That(contribution.AlternateTexts.Select(text => text.Text), Is.EqualTo(["Amargo Azul"]));
             Assert.That(contribution.DateLastRefreshed, Is.EqualTo(new DateTime(2026, 7, 13)));

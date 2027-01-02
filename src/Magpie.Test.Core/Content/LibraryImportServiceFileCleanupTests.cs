@@ -107,9 +107,8 @@ public sealed class LibraryImportServiceFileCleanupTests
         _contentService = new Mock<IContentService>();
         _contentFiles = new Mock<IContentFileService>();
         _contentFiles
-            .Setup(service => service.DeleteAsync(
-                It.IsAny<Guid>(),
-                It.IsAny<Guid>(),
+            .Setup(service => service.DeleteSupersededAsync(
+                It.IsAny<MediaFileCleanupRow>(),
                 It.IsAny<Guid?>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(new DeleteContentFileResult { Deleted = true });
@@ -2116,16 +2115,16 @@ public sealed class LibraryImportServiceFileCleanupTests
                     It.IsAny<CancellationToken>()),
                 Times.Once);
             _contentFiles.Verify(
-                service => service.DeleteAsync(
-                    _episode.Id,
-                    worse.Id,
+                service => service.DeleteSupersededAsync(
+                    It.Is<MediaFileCleanupRow>(row =>
+                        row.CurrentItemId == _episode.Id && row.MediaFileId == worse.Id &&
+                        row.KeepMediaFileId == better.Id && row.KeepFilePath == better.FilePath),
                     null,
                     It.IsAny<CancellationToken>()),
                 Times.Once);
             _contentFiles.Verify(
-                service => service.DeleteAsync(
-                    It.IsAny<Guid>(),
-                    better.Id,
+                service => service.DeleteSupersededAsync(
+                    It.Is<MediaFileCleanupRow>(row => row.MediaFileId == better.Id),
                     It.IsAny<Guid?>(),
                     It.IsAny<CancellationToken>()),
                 Times.Never);
@@ -2181,9 +2180,8 @@ public sealed class LibraryImportServiceFileCleanupTests
         {
             Assert.That(results.Single().Applied, Is.False);
             _contentFiles.Verify(
-                service => service.DeleteAsync(
-                    It.IsAny<Guid>(),
-                    It.IsAny<Guid>(),
+                service => service.DeleteSupersededAsync(
+                    It.IsAny<MediaFileCleanupRow>(),
                     It.IsAny<Guid?>(),
                     It.IsAny<CancellationToken>()),
                 Times.Never);
@@ -2259,9 +2257,8 @@ public sealed class LibraryImportServiceFileCleanupTests
         {
             Assert.That(results.Select(result => result.Applied), Is.EqualTo([false, false]));
             _contentFiles.Verify(
-                service => service.DeleteAsync(
-                    It.IsAny<Guid>(),
-                    It.IsAny<Guid>(),
+                service => service.DeleteSupersededAsync(
+                    It.IsAny<MediaFileCleanupRow>(),
                     It.IsAny<Guid?>(),
                     It.IsAny<CancellationToken>()),
                 Times.Never);
@@ -2269,6 +2266,106 @@ public sealed class LibraryImportServiceFileCleanupTests
                 service => service.UnlinkFileAsync(
                     It.IsAny<Guid>(),
                     It.IsAny<Guid>(),
+                    It.IsAny<Guid?>(),
+                    It.IsAny<CancellationToken>()),
+                Times.Never);
+        }
+    }
+
+    [Test]
+    public async Task PlanAsync_KeepsNoCopyForTheFileAndItsSidecar_WhenTheBetterCopyMissesAnItem()
+    {
+        // Arrange
+        var worse = new MediaFile
+        {
+            Id = Guid.NewGuid(),
+            ContentItemId = _episode.ContentItem!.Id,
+            FileKind = "Video",
+            MimeType = "video/x-matroska",
+            FilePath = $"/tv/{_episode.Id:N}/Old.mkv",
+        };
+        var better = new MediaFile
+        {
+            Id = Guid.NewGuid(),
+            ContentItemId = _episode.ContentItem.Id,
+            FileKind = "Video",
+            MimeType = "video/x-matroska",
+            FilePath = $"/tv/{_episode.Id:N}/New.mkv",
+        };
+        worse.Coverage.Add(new() { MediaFileId = worse.Id, ContentItemId = _secondEpisode.ContentItem!.Id });
+        _secondEpisode.ContentItem.CoveringMediaFiles.Add(worse);
+        _episode.ContentItem.MediaFiles.Add(worse);
+        _episode.ContentItem.MediaFiles.Add(better);
+        _ranks[worse.FilePath] = 3;
+        _ranks[better.FilePath] = 1;
+        var subtitle = new MediaFile
+        {
+            Id = Guid.NewGuid(),
+            ContentItemId = _episode.ContentItem.Id,
+            FileKind = "Subtitle",
+            FilePath = $"/tv/{_episode.Id:N}/Old.en.srt",
+        };
+        _episode.ContentItem.MediaFiles.Add(subtitle);
+
+        // Act
+        var plan = await _subject.PlanAsync(_episode.Id).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(plan.Unlink.Select(row => row.MediaFileId), Is.EquivalentTo([worse.Id, subtitle.Id]));
+            Assert.That(plan.Unlink.Select(row => row.KeepMediaFileId), Is.All.Null);
+            Assert.That(
+                plan.Unlink.Single(row => row.MediaFileId == worse.Id).Reason,
+                Does.Contain("does not cover every item"));
+        }
+    }
+
+    [Test]
+    public async Task ApplyAsync_RefusesADelete_WhenTheBetterCopyStopsCoveringEveryItem()
+    {
+        // Arrange
+        var worse = new MediaFile
+        {
+            Id = Guid.NewGuid(),
+            ContentItemId = _episode.ContentItem!.Id,
+            FileKind = "Video",
+            MimeType = "video/x-matroska",
+            FilePath = $"/tv/{_episode.Id:N}/Old.mkv",
+        };
+        var better = new MediaFile
+        {
+            Id = Guid.NewGuid(),
+            ContentItemId = _episode.ContentItem.Id,
+            FileKind = "Video",
+            MimeType = "video/x-matroska",
+            FilePath = $"/tv/{_episode.Id:N}/New.mkv",
+        };
+        worse.Coverage.Add(new() { MediaFileId = worse.Id, ContentItemId = _secondEpisode.ContentItem!.Id });
+        _secondEpisode.ContentItem.CoveringMediaFiles.Add(worse);
+        _episode.ContentItem.MediaFiles.Add(worse);
+        _episode.ContentItem.MediaFiles.Add(better);
+        _ranks[worse.FilePath] = 3;
+        _ranks[better.FilePath] = 1;
+        better.Coverage.Add(new() { MediaFileId = better.Id, ContentItemId = _secondEpisode.ContentItem.Id });
+        _secondEpisode.ContentItem.CoveringMediaFiles.Add(better);
+        var plan = await _subject.PlanAsync(_episode.Id).ConfigureAwait(false);
+        var row = plan.Unlink.Single() with { Action = MediaFileCleanupAction.Delete };
+        better.Coverage.Clear();
+        _secondEpisode.ContentItem.CoveringMediaFiles.Remove(better);
+
+        // Act
+        var results = await _subject.ApplyAsync(new() { RootId = _episode.Id, Rows = [row] }, null)
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(row.KeepMediaFileId, Is.EqualTo(better.Id));
+            Assert.That(results.Single().Applied, Is.False);
+            _contentFiles.Verify(
+                service => service.DeleteSupersededAsync(
+                    It.IsAny<MediaFileCleanupRow>(),
                     It.IsAny<Guid?>(),
                     It.IsAny<CancellationToken>()),
                 Times.Never);
@@ -2316,9 +2413,8 @@ public sealed class LibraryImportServiceFileCleanupTests
             Assert.That(results.Single().Applied, Is.False);
             Assert.That(results.Single().Message, Does.Contain("not on disk"));
             _contentFiles.Verify(
-                service => service.DeleteAsync(
-                    It.IsAny<Guid>(),
-                    It.IsAny<Guid>(),
+                service => service.DeleteSupersededAsync(
+                    It.IsAny<MediaFileCleanupRow>(),
                     It.IsAny<Guid?>(),
                     It.IsAny<CancellationToken>()),
                 Times.Never);
@@ -2387,9 +2483,8 @@ public sealed class LibraryImportServiceFileCleanupTests
         {
             Assert.That(results.Single().Applied, Is.False);
             _contentFiles.Verify(
-                service => service.DeleteAsync(
-                    It.IsAny<Guid>(),
-                    It.IsAny<Guid>(),
+                service => service.DeleteSupersededAsync(
+                    It.IsAny<MediaFileCleanupRow>(),
                     It.IsAny<Guid?>(),
                     It.IsAny<CancellationToken>()),
                 Times.Never);
@@ -2464,9 +2559,8 @@ public sealed class LibraryImportServiceFileCleanupTests
             Assert.That(dryRun.Unlink.Select(row => row.MediaFileId), Does.Not.Contain(subtitle.Id));
             Assert.That(results.Single().Applied, Is.False);
             _contentFiles.Verify(
-                service => service.DeleteAsync(
-                    It.IsAny<Guid>(),
-                    It.IsAny<Guid>(),
+                service => service.DeleteSupersededAsync(
+                    It.IsAny<MediaFileCleanupRow>(),
                     It.IsAny<Guid?>(),
                     It.IsAny<CancellationToken>()),
                 Times.Never);
@@ -2552,9 +2646,8 @@ public sealed class LibraryImportServiceFileCleanupTests
             Assert.That(results.Single().Applied, Is.False);
             Assert.That(results.Single().Message, Does.Contain("review row"));
             _contentFiles.Verify(
-                service => service.DeleteAsync(
-                    It.IsAny<Guid>(),
-                    It.IsAny<Guid>(),
+                service => service.DeleteSupersededAsync(
+                    It.IsAny<MediaFileCleanupRow>(),
                     It.IsAny<Guid?>(),
                     It.IsAny<CancellationToken>()),
                 Times.Never);
@@ -2624,9 +2717,8 @@ public sealed class LibraryImportServiceFileCleanupTests
                     It.IsAny<CancellationToken>()),
                 Times.Never);
             _contentFiles.Verify(
-                service => service.DeleteAsync(
-                    It.IsAny<Guid>(),
-                    It.IsAny<Guid>(),
+                service => service.DeleteSupersededAsync(
+                    It.IsAny<MediaFileCleanupRow>(),
                     It.IsAny<Guid?>(),
                     It.IsAny<CancellationToken>()),
                 Times.Never);
@@ -2708,9 +2800,8 @@ public sealed class LibraryImportServiceFileCleanupTests
                 results.Select(result => result.Message),
                 Has.All.EqualTo("No copy stays in place of this file, so it is not deleted."));
             _contentFiles.Verify(
-                service => service.DeleteAsync(
-                    It.IsAny<Guid>(),
-                    It.IsAny<Guid>(),
+                service => service.DeleteSupersededAsync(
+                    It.IsAny<MediaFileCleanupRow>(),
                     It.IsAny<Guid?>(),
                     It.IsAny<CancellationToken>()),
                 Times.Never);
@@ -2785,9 +2876,8 @@ public sealed class LibraryImportServiceFileCleanupTests
                     It.IsAny<CancellationToken>()),
                 Times.Once);
             _contentFiles.Verify(
-                service => service.DeleteAsync(
-                    It.IsAny<Guid>(),
-                    It.IsAny<Guid>(),
+                service => service.DeleteSupersededAsync(
+                    It.IsAny<MediaFileCleanupRow>(),
                     It.IsAny<Guid?>(),
                     It.IsAny<CancellationToken>()),
                 Times.Never);
@@ -2851,9 +2941,8 @@ public sealed class LibraryImportServiceFileCleanupTests
                     It.IsAny<CancellationToken>()),
                 Times.Never);
             _contentFiles.Verify(
-                service => service.DeleteAsync(
-                    It.IsAny<Guid>(),
-                    It.IsAny<Guid>(),
+                service => service.DeleteSupersededAsync(
+                    It.IsAny<MediaFileCleanupRow>(),
                     It.IsAny<Guid?>(),
                     It.IsAny<CancellationToken>()),
                 Times.Never);

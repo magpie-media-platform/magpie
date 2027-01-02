@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 
 using Magpie.Abstractions;
 using Magpie.Abstractions.Repositories;
+using Magpie.Core.Releases;
 using Magpie.Data;
 using Magpie.Models;
 using Magpie.Models.Arguments;
@@ -213,7 +214,7 @@ internal sealed class ReleaseRepository(
                 .ConfigureAwait(false);
             if (matches.Count > 0)
             {
-                return matches;
+                return release.FindSameReleases(matches);
             }
         }
 
@@ -222,18 +223,22 @@ internal sealed class ReleaseRepository(
             return [];
         }
 
-        var byProvider = (await QueryAsync(
-                new ReleaseQuery { IndexerId = indexerId, ExternalId = release.ExternalId },
-                new PagingParameter { PageNumber = 1, PageSize = 1 },
-                null,
-                cancellationToken)
-            .ConfigureAwait(false)).Items.FirstOrDefault();
-        if (byProvider is null)
-        {
-            return [];
-        }
-
-        return [byProvider];
+        var byProvider = await context.Releases
+            .AsNoTracking()
+            .AsSplitQuery()
+            .Include(candidate => candidate.ExternalIds)
+            .Include(candidate => candidate.IdentityKeys)
+            .Include(candidate => candidate.Sources)
+            .Where(candidate =>
+                (candidate.IndexerId == indexerId && candidate.ExternalId == release.ExternalId) ||
+                candidate.Sources.Any(source =>
+                    source.IndexerId == indexerId && source.ExternalId == release.ExternalId))
+            .OrderByDescending(candidate => candidate.ObservedAt)
+            .ThenByDescending(candidate => candidate.CreatedAt)
+            .ThenBy(candidate => candidate.Id)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return [.. release.FindSameReleases(byProvider).Take(1)];
     }
 
     private async Task<List<Guid>> ListReleaseIdsByIdentityKeysAsync(

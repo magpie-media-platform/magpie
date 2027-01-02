@@ -24,13 +24,9 @@ internal sealed class ReleaseBlockList(IDownloadRepository downloadRepository)
 
     public static (DownloadStatus? AcquisitionStatus, DownloadFailureReason? FailureReason) ResolveAcquisition(
         IReadOnlyDictionary<Guid, Download> downloadsByReleaseId,
-        IReadOnlyDictionary<(Guid IndexerId, string ExternalId), Download> downloadsByIndexerExternalId,
         Release release)
     {
-        if (!downloadsByReleaseId.TryGetValue(release.Id, out var download) &&
-            (release.IndexerId is not { } indexerId ||
-                string.IsNullOrWhiteSpace(release.ExternalId) ||
-                !downloadsByIndexerExternalId.TryGetValue((indexerId, release.ExternalId), out download)))
+        if (!downloadsByReleaseId.TryGetValue(release.Id, out var download))
         {
             return (null, null);
         }
@@ -39,37 +35,6 @@ internal sealed class ReleaseBlockList(IDownloadRepository downloadRepository)
             ? download.FailureReason
             : null;
         return (download.Status, failureReason);
-    }
-
-    public static Dictionary<(Guid IndexerId, string ExternalId), Download> BuildDownloadsByIndexerExternalId(
-        IReadOnlyList<Release> releases,
-        IReadOnlyDictionary<Guid, Download> downloadsByReleaseId)
-    {
-        var keyByReleaseId = new Dictionary<Guid, (Guid IndexerId, string ExternalId)>();
-        foreach (var release in releases)
-        {
-            if (release.IndexerId is { } indexerId && !string.IsNullOrWhiteSpace(release.ExternalId))
-            {
-                keyByReleaseId[release.Id] = (indexerId, release.ExternalId);
-            }
-        }
-
-        var downloadsByKey = new Dictionary<(Guid IndexerId, string ExternalId), Download>();
-        foreach (var download in downloadsByReleaseId.Values)
-        {
-            if (download.ReleaseId is not { } downloadReleaseId ||
-                !keyByReleaseId.TryGetValue(downloadReleaseId, out var key))
-            {
-                continue;
-            }
-
-            if (!downloadsByKey.TryGetValue(key, out var existing) || download.CreatedAt > existing.CreatedAt)
-            {
-                downloadsByKey[key] = download;
-            }
-        }
-
-        return downloadsByKey;
     }
 
     public async Task<Dictionary<Guid, (DownloadStatus Status, DownloadFailureReason? FailureReason)>>
@@ -83,8 +48,8 @@ internal sealed class ReleaseBlockList(IDownloadRepository downloadRepository)
         var statuses = new Dictionary<Guid, (DownloadStatus Status, DownloadFailureReason? FailureReason)>();
         foreach (var release in releases)
         {
-            var releaseKeys = NormalizedKeys(release.IdentityKeys);
-            var releaseDownloads = downloads.Where(download => IsDownloadOf(download, release, releaseKeys)).ToList();
+            var releaseDownloads = downloads.Where(download => download.IsDownloadOf(release))
+                .ToList();
             if (releaseDownloads.Any(download => download.Status == DownloadStatus.Imported &&
                 (download.Scope.Count == 0 ||
                     download.Scope.Any(scope => scope.ContentHierarchyItemId == contentHierarchyItemId))))
@@ -164,27 +129,9 @@ internal sealed class ReleaseBlockList(IDownloadRepository downloadRepository)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(d => d.CreatedAt).ThenBy(d => d.Id).First());
     }
 
-    private static bool IsDownloadOf(
-        Download download,
-        Release release,
-        HashSet<(string Authority, string Value)> releaseKeys) =>
-        download.ReleaseId == release.Id ||
-        (release.IndexerId is not null &&
-            !string.IsNullOrWhiteSpace(release.ExternalId) &&
-            download.Release?.IndexerId == release.IndexerId &&
-            download.Release.ExternalId == release.ExternalId) ||
-        NormalizedKeys(download.ReleaseIdentityKeys).Overlaps(releaseKeys);
-
     private static Download? LatestDownload(IEnumerable<Download> downloads, DownloadStatus status) =>
         downloads
             .Where(download => download.Status == status)
             .OrderByDescending(download => download.FailedAt ?? download.ModifiedAt)
             .FirstOrDefault();
-
-    private static HashSet<(string Authority, string Value)> NormalizedKeys(IEnumerable<ReleaseIdentityKey> keys) =>
-        [
-            .. keys
-                .Where(key => !string.IsNullOrWhiteSpace(key.Authority) && !string.IsNullOrWhiteSpace(key.Value))
-                .Select(key => (key.Authority.Trim(), key.Value.Trim()))
-        ];
 }

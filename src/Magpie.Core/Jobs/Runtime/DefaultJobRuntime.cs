@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Magpie.Abstractions;
 using Magpie.Abstractions.Jobs;
 using Magpie.Abstractions.Repositories;
+using Magpie.Core.Config;
 using Magpie.Core.Events;
 using Magpie.Core.Observability;
 using Magpie.Models;
@@ -30,6 +31,7 @@ internal sealed class DefaultJobRuntime(
     IEventBus eventBus,
     JobShutdownSignal shutdownSignal,
     DatabaseMigrationState databaseMigration,
+    JobRuntimeOptions jobRuntimeOptions,
     TimeProvider timeProvider,
     ILogger<DefaultJobRuntime> logger) : IJobRuntime
 {
@@ -46,7 +48,10 @@ internal sealed class DefaultJobRuntime(
 
     private const string OutcomeCancelled = "cancelled";
 
-    private static readonly TimeSpan DefaultHeartbeatInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan MaxHeartbeatInterval = TimeSpan.FromSeconds(30);
+
+    private readonly TimeSpan _heartbeatInterval =
+        TimeSpan.FromTicks(Math.Min(MaxHeartbeatInterval.Ticks, jobRuntimeOptions.RunningStaleCutoff.Ticks / 3));
 
     private readonly IJobExecutionScopeFactory _jobExecutionScopeFactory = jobExecutionScopeFactory;
     private readonly IServiceScopeFactory _scopeFactory = scopeFactory;
@@ -599,13 +604,16 @@ internal sealed class DefaultJobRuntime(
 
     private async Task RunHeartbeatPumpAsync(Guid executionId, CancellationToken cancellationToken)
     {
-        await Task.Yield();
+        using var timer = new PeriodicTimer(_heartbeatInterval, _timeProvider);
 
         while (!cancellationToken.IsCancellationRequested)
         {
             try
             {
-                await Task.Delay(DefaultHeartbeatInterval, _timeProvider, cancellationToken).ConfigureAwait(false);
+                if (!await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    return;
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -613,13 +621,15 @@ internal sealed class DefaultJobRuntime(
             }
 
             bool owned;
+            JobExecution? execution;
             try
             {
                 var scope = _scopeFactory.CreateAsyncScope();
                 await using var scopeHandle = scope.ConfigureAwait(false);
-                owned = await scope.ServiceProvider.GetRequiredService<IJobExecutionRepository>()
-                    .TouchHeartbeatAsync(executionId, _nodeId, cancellationToken)
+                var executions = scope.ServiceProvider.GetRequiredService<IJobExecutionRepository>();
+                owned = await executions.TouchHeartbeatAsync(executionId, _nodeId, cancellationToken)
                     .ConfigureAwait(false);
+                execution = await executions.GetByIdAsync(executionId, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -636,6 +646,13 @@ internal sealed class DefaultJobRuntime(
 
             if (owned)
             {
+                if (execution?.Status is JobExecutionStatus.CancellationRequested &&
+                    _running.TryGetValue(executionId, out var cancelled))
+                {
+                    cancelled.OperatorCancelled = true;
+                    await cancelled.Cts.CancelAsync().ConfigureAwait(false);
+                }
+
                 continue;
             }
 

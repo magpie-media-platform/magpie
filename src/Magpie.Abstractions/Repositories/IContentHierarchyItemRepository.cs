@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Magpie.Models.Arguments;
 using Magpie.Models.Bulk;
 using Magpie.Models.Data;
+using Magpie.Models.Enums;
 using Magpie.Models.Paging;
 
 namespace Magpie.Abstractions.Repositories;
@@ -44,7 +45,7 @@ public interface IContentHierarchyItemRepository :
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Finds the root items by their external identities.
+    /// Finds the items by their external identities.
     /// </summary>
     /// <param name="identities">The content types, hierarchy levels, sources and external ids to match without case sensitivity</param>
     /// <param name="cancellationToken">The token that cancels the operation</param>
@@ -63,6 +64,12 @@ public interface IContentHierarchyItemRepository :
     Task<IReadOnlyDictionary<Guid, ContentHierarchyItemAncestry>> GetAncestryAsync(
         IReadOnlyCollection<Guid> contentHierarchyItemIds,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gets the system default monitoring mode.
+    /// </summary>
+    /// <param name="cancellationToken">The token that cancels the operation</param>
+    Task<MonitoringMode> GetDefaultMonitoringAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Locks an item until the current transaction completes.

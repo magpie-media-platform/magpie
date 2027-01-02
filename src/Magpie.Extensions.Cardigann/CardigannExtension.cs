@@ -89,7 +89,7 @@ public sealed class CardigannExtension : IExtensionLifecycle
         services.AddSingleton<CardigannSessionState>();
         services.AddScoped<ICardigannSessionManager, CardigannSessionManager>();
         services.AddSingleton<IExtensionSettingsSchemaProvider, CardigannSettingsSchemaProvider>();
-        services.AddSingleton<Git.GitCoreDefinitionSource>();
+        services.AddSingleton<Git.IDefinitionSource, Git.GitCoreDefinitionSource>();
         services.AddSingleton<IIndexerFeedProvider, CardigannFeedProvider>();
         services.AddScoped<IRuntimeIndexerIntegrationFactory, CardigannRuntimeIntegrationFactory>();
 

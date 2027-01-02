@@ -748,13 +748,22 @@ public sealed class DownloadCleanupJobTests
     [TestCase(DownloadStatus.Cancelled, true, "true", "client-released")]
     [TestCase(DownloadStatus.Faulted, true, "true", "client-released")]
     [TestCase(DownloadStatus.Imported, true, "false", "hold-policy-ignored")]
+    [TestCase(DownloadStatus.Faulted, false, "true", "no-client-entry", false)]
     public async Task ExecuteAsync_StampsEveryAttemptOfTheTransfer_WhenNoAttemptStillNeedsIt(
         DownloadStatus attemptStatus,
         bool attemptHeld,
         string honorClientHoldPolicy,
-        string trigger)
+        string trigger,
+        bool removed = true)
     {
         // Arrange
+        _torrentIntegration
+            .Setup(i => i.RemoveDownloadAsync(
+                "shared-transfer",
+                true,
+                It.IsAny<IReadOnlyDictionary<string, string>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(removed);
         var candidate = new DownloadCleanupCandidate
         {
             DownloadId = Guid.Parse("d10a1108-c630-4c8b-99d3-483eea6b5918"),
@@ -853,14 +862,14 @@ public sealed class DownloadCleanupJobTests
         _downloadRepository
             .Setup(r => r.ListCleanupCandidatesAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync([candidate]);
-        var removeResult = false;
         _torrentIntegration
-            .Setup(i => i.RemoveDownloadAsync(
+            .SetupSequence(i => i.RemoveDownloadAsync(
                 It.IsAny<string>(),
                 It.IsAny<bool>(),
                 It.IsAny<IReadOnlyDictionary<string, string>>(),
                 It.IsAny<CancellationToken>()))
-            .Returns(() => Task.FromResult(removeResult));
+            .ThrowsAsync(new InvalidOperationException("Unavailable"))
+            .ReturnsAsync(true);
 
         // Act
         await _subject.ExecuteAsync(_jobContext).ConfigureAwait(false);
@@ -877,8 +886,6 @@ public sealed class DownloadCleanupJobTests
                 It.IsAny<Guid?>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
-
-        removeResult = true;
 
         await _subject.ExecuteAsync(_jobContext with { ExecutionId = Guid.NewGuid() }).ConfigureAwait(false);
 

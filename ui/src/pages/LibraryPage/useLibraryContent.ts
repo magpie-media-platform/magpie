@@ -100,8 +100,8 @@ export function useLibraryContent({
         if (filterQuery.trim()) {
             clauses.push(`(${filterQuery.trim()})`);
         }
-        return magpieQlAnd(clauses);
-    }, [routeContentTypeSlug, selectedLevel, allLevels, filterQuery]);
+        return { filter: magpieQlAnd(clauses), topLevelOnly: queryParams.topLevelOnly };
+    }, [routeContentTypeSlug, selectedLevel, allLevels, queryParams.topLevelOnly, filterQuery]);
 
     const handleRefresh = useCallback(async () => {
         await queryClient.invalidateQueries({ queryKey: contentQueryKeys.all });

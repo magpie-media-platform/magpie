@@ -32,6 +32,7 @@ namespace Magpie.Test.Core.Downloads;
 public sealed class DownloadServiceTests
 {
     private Mock<IDownloadRepository> _downloadRepository = null!;
+    private Mock<ITransactionManager> _removalTransactions = null!;
     private Mock<IDownloadClientIntegration> _integration = null!;
     private Mock<IJobManager> _jobManager = null!;
     private StuckDownloadCandidate _candidate = null!;
@@ -44,6 +45,12 @@ public sealed class DownloadServiceTests
     [SetUp]
     public void SetUp()
     {
+        _removalTransactions = new Mock<ITransactionManager>();
+        _removalTransactions
+            .Setup(manager => manager.ExecuteWithTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task<bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((Func<CancellationToken, Task<bool>> operation, CancellationToken token) => operation(token));
         _downloadRepository = new Mock<IDownloadRepository> { CallBase = true };
         _downloadRepository
             .Setup(r => r.ListByReleaseAsync(
@@ -1665,12 +1672,15 @@ public sealed class DownloadServiceTests
         _integration
             .Setup(i => i.RemoveDownloadAsync("ext-deleted", true, settings, It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
+        _downloadRepository
+            .Setup(r => r.ListTransferAttemptsAsync(download.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([download]);
         var service = new DownloadService(
             [_integration.Object],
             clientRepository.Object,
             _downloadRepository.Object,
             Mock.Of<IJobManager>(),
-            Mock.Of<ITransactionManager>(),
+            _removalTransactions.Object,
             TimeProvider.System,
             NullLogger<DownloadService>.Instance);
 
@@ -1752,12 +1762,18 @@ public sealed class DownloadServiceTests
                 settings,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
+        _downloadRepository
+            .Setup(r => r.ListTransferAttemptsAsync(firstDownload.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([firstDownload]);
+        _downloadRepository
+            .Setup(r => r.ListTransferAttemptsAsync(secondDownload.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([secondDownload]);
         var service = new DownloadService(
             [_integration.Object],
             clientRepository.Object,
             _downloadRepository.Object,
             Mock.Of<IJobManager>(),
-            Mock.Of<ITransactionManager>(),
+            _removalTransactions.Object,
             TimeProvider.System,
             NullLogger<DownloadService>.Instance);
 
@@ -1853,12 +1869,18 @@ public sealed class DownloadServiceTests
                 settings,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
+        _downloadRepository
+            .Setup(r => r.ListTransferAttemptsAsync(firstDownload.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([firstDownload]);
+        _downloadRepository
+            .Setup(r => r.ListTransferAttemptsAsync(secondDownload.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([secondDownload]);
         var service = new DownloadService(
             [_integration.Object],
             clientRepository.Object,
             _downloadRepository.Object,
             Mock.Of<IJobManager>(),
-            Mock.Of<ITransactionManager>(),
+            _removalTransactions.Object,
             TimeProvider.System,
             NullLogger<DownloadService>.Instance);
 
@@ -2200,6 +2222,50 @@ public sealed class DownloadServiceTests
 
         // Assert
         Assert.That(_refreshedStatus, Is.EqualTo(DownloadStatus.Faulted));
+    }
+
+    [TestCase(DownloadStatus.Downloading)]
+    [TestCase(DownloadStatus.Grabbed)]
+    public async Task TryApplyVerifiedClientStateAsync_AppliesTheStatus_WhenAStalledDownloadResumes(
+        DownloadStatus reported)
+    {
+        // Arrange
+        var candidate = _candidate with { Status = DownloadStatus.Stalled, Progress = 40m };
+        var info = new DownloadInfo { ExternalId = "external-download", Status = reported, ProgressPercent = 40m };
+
+        // Act
+        var applied = await _subject
+            .TryApplyVerifiedClientStateAsync(candidate, info, _now, _now, null, default)
+            .ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(applied, Is.True);
+            Assert.That(_refreshedStatus, Is.EqualTo(reported));
+        }
+    }
+
+    [Test]
+    public async Task TryApplyVerifiedClientStateAsync_AppliesTheStatus_WhenTheClientHoldsTheDownload()
+    {
+        // Arrange
+        var candidate = _candidate with { Status = DownloadStatus.Downloading, Progress = 100m };
+        var info = new DownloadInfo
+        {
+            ExternalId = "external-download",
+            Status = DownloadStatus.Downloading,
+            ProgressPercent = 100m,
+            HeldByPolicy = true
+        };
+
+        // Act
+        var applied = await _subject
+            .TryApplyVerifiedClientStateAsync(candidate, info, _now, _now, null, default)
+            .ConfigureAwait(false);
+
+        // Assert
+        Assert.That(applied, Is.True);
     }
 
     [Test]

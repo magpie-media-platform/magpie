@@ -37,6 +37,7 @@ public sealed class ContentHierarchyItemRepositoryDeleteTests
 {
     private MagpieDbContext _context = null!;
     private SqliteConnection _template = null!;
+    private TransactionManager _transactions = null!;
     private IContentHierarchyItemRepository _subject = null!;
     private List<MagpieEvent> _events = null!;
     private bool _publishedInTransaction;
@@ -84,15 +85,15 @@ public sealed class ContentHierarchyItemRepositoryDeleteTests
         _context.MetadataContainers.Add(metadataContainer);
         _context.SaveChanges();
         _metadataContainerId = metadataContainer.Id;
-        var transactions = new TransactionManager(_context, NullLogger<TransactionManager>.Instance);
+        _transactions = new TransactionManager(_context, NullLogger<TransactionManager>.Instance);
         var auditRecords = new AuditRecordRepository(
             _context, Mock.Of<IEventBus>(), NullLogger<AuditRecordRepository>.Instance,
-            transactions, Mock.Of<IJobExecutionScopeFactory>(), TimeProvider.System);
+            _transactions, Mock.Of<IJobExecutionScopeFactory>(), TimeProvider.System);
         var subjects = new SubjectRepository(
-            _context, auditRecords, transactions, Mock.Of<IEventBus>(),
+            _context, auditRecords, _transactions, Mock.Of<IEventBus>(),
             NullLogger<SubjectRepository>.Instance, TimeProvider.System);
         var metadataContainers = new MetadataContainerRepository(
-            _context, auditRecords, subjects, transactions,
+            _context, auditRecords, subjects, _transactions,
             NullLogger<MetadataContainerRepository>.Instance, TimeProvider.System);
         _events = [];
         _publishedInTransaction = false;
@@ -105,7 +106,7 @@ public sealed class ContentHierarchyItemRepositoryDeleteTests
             })
             .Returns(Task.CompletedTask);
         _subject = new ContentHierarchyItemRepository(
-            _context, auditRecords, transactions,
+            _context, auditRecords, _transactions,
             metadataContainers,
             Mock.Of<IContentTypeRegistry>(), eventBus.Object,
             NullLogger<ContentHierarchyItemRepository>.Instance, TimeProvider.System, Mock.Of<IContentRepository>());
@@ -414,6 +415,50 @@ public sealed class ContentHierarchyItemRepositoryDeleteTests
 
         // Assert
         Assert.That(deletedIds, Is.Empty);
+    }
+
+    [Test]
+    public async Task DeleteSubtreeAsync_KeepsTheItemAndPublishesNoEvent_WhenTheOuterTransactionFails()
+    {
+        // Arrange
+        var item = new ContentHierarchyItem
+        {
+            MetadataContainerId = _metadataContainerId,
+            ContentType = "movies",
+            Level = "movie",
+            Slug = "movie",
+            Name = "Movie",
+            CreatedAt = DateTime.UtcNow,
+            ContentItem = new() { CreatedAt = DateTime.UtcNow }
+        };
+        item.ContentItem.MediaFiles.Add(new()
+        {
+            FileKind = "Video",
+            FilePath = "/movies/movie.mkv",
+            PathKey = "/movies/movie.mkv",
+            CreatedAt = DateTime.UtcNow
+        });
+        _context.ContentHierarchyItems.Add(item);
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+        _context.ChangeTracker.Clear();
+
+        // Act
+        Assert.ThrowsAsync<InvalidOperationException>(() => _transactions.ExecuteWithTransactionAsync(
+            async token =>
+            {
+                await _subject.DeleteSubtreeAsync(item.Id, _userId, token).ConfigureAwait(false);
+                throw new InvalidOperationException("The file is in use.");
+            },
+            CancellationToken.None));
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(await _context.ContentHierarchyItems.CountAsync().ConfigureAwait(false), Is.EqualTo(1));
+            Assert.That(await _context.ContentItems.CountAsync().ConfigureAwait(false), Is.EqualTo(1));
+            Assert.That(await _context.MediaFiles.CountAsync().ConfigureAwait(false), Is.EqualTo(1));
+            Assert.That(_events, Is.Empty);
+        }
     }
 
     [Test]

@@ -266,11 +266,12 @@ internal sealed class ReleaseEvaluationService(
             ? []
             : await CollectContentFactsAsync(target, cancellationToken).ConfigureAwait(false);
 
-        Guid? qualityTierListId = null;
+        ContentHierarchyItem? currentItem = null;
         try
         {
-            qualityTierListId = await ResolveQualityTierListIdForContentAsync(contentHierarchyItemId, cancellationToken)
+            currentItem = await contentHierarchyItemRepository.GetByIdAsync(contentHierarchyItemId, cancellationToken)
                 .ConfigureAwait(false);
+            _qualityTierListIdsByContentHierarchyItem[contentHierarchyItemId] = currentItem?.EffectiveQualityTierListId;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -285,6 +286,7 @@ internal sealed class ReleaseEvaluationService(
                 contentHierarchyItemId);
         }
 
+        var qualityTierListId = currentItem?.EffectiveQualityTierListId;
         var qualityTierList = qualityTierListId is { } tierListId
             ? await GetQualityTierListAsync(tierListId, cancellationToken).ConfigureAwait(false)
             : null;
@@ -292,8 +294,6 @@ internal sealed class ReleaseEvaluationService(
         int? currentFileQualityRank = null;
         string? currentFileGroup = null;
         ReleaseRevision? currentFileRevision = null;
-        var currentItem = await contentHierarchyItemRepository.GetByIdAsync(contentHierarchyItemId, cancellationToken)
-            .ConfigureAwait(false);
         var level = currentItem is null
             ? null
             : contentTypeRegistry.GetDefinitionFor(currentItem.ContentType)?.LevelDefinitions
@@ -317,34 +317,40 @@ internal sealed class ReleaseEvaluationService(
             }
         }
 
-        if (currentItem?.ContentItem is { MediaReconciledAt: not null } mediaState)
-        {
-            currentFileQualityRank = mediaState.CurrentFileQualityRank;
-            foreach (var file in currentFileQualityRank is null || qualityTierList is null ? [] : primaryFiles)
-            {
-                var (score, title) = await ScoreFileAsync(file, qualityTierList!, cancellationToken)
-                    .ConfigureAwait(false);
-                if (score.MatchedRankOrdinal != currentFileQualityRank)
-                {
-                    continue;
-                }
-
-                var parsedTitle = new ParsedReleaseTitle(title);
-                if (currentFileRevision is not { } priorRevision ||
-                    parsedTitle.Revision.Version > priorRevision.Version)
-                {
-                    currentFileGroup = parsedTitle.Group;
-                    currentFileRevision = parsedTitle.Revision;
-                }
-            }
-        }
-
         var linkedDownloadIds = primaryFiles
             .Where(file => file.DownloadId is not null)
             .Select(file => file.DownloadId!.Value)
             .Distinct()
             .ToList();
-        if (currentFileQualityRank is null && qualityTierList is not null && linkedDownloadIds.Count > 0)
+        if (currentItem?.ContentItem is { MediaReconciledAt: not null } mediaState)
+        {
+            if (primaryFiles.Count == 0 || qualityTierList is null)
+            {
+                currentFileQualityRank = mediaState.CurrentFileQualityRank;
+            }
+            else
+            {
+                foreach (var file in primaryFiles)
+                {
+                    var (score, title) = await ScoreFileAsync(file, qualityTierList, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (score.MatchedRankOrdinal is not { } rank || rank > currentFileQualityRank)
+                    {
+                        continue;
+                    }
+
+                    var parsedTitle = new ParsedReleaseTitle(title);
+                    if (currentFileQualityRank != rank || currentFileRevision is not { } priorRevision ||
+                        parsedTitle.Revision.Version > priorRevision.Version)
+                    {
+                        currentFileQualityRank = rank;
+                        currentFileGroup = parsedTitle.Group;
+                        currentFileRevision = parsedTitle.Revision;
+                    }
+                }
+            }
+        }
+        else if (qualityTierList is not null && linkedDownloadIds.Count > 0)
         {
             foreach (var downloadId in linkedDownloadIds)
             {
@@ -381,7 +387,7 @@ internal sealed class ReleaseEvaluationService(
                 currentFileRevision = parsedTitle.Revision;
             }
         }
-        else if (currentItem?.ContentItem is not { MediaReconciledAt: not null } && qualityTierList is not null)
+        else if (qualityTierList is not null)
         {
             var contentDownloads = await downloadRepository.QueryAllAsync(
                 new DownloadQuery { ContentItemId = contentHierarchyItemId },

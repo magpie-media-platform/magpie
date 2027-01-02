@@ -49,18 +49,27 @@ internal sealed class MagpieSystem(
 
     public Task RequestShutdownAsync(Guid? actingUserId, CancellationToken cancellationToken = default)
     {
-        return StopAsync(MagpieExitCodes.Shutdown, "Shutdown", actingUserId, cancellationToken);
+        return StopAsync(MagpieExitCodes.Shutdown, "Shutdown", actingUserId, null, cancellationToken);
     }
 
     public Task RequestRestartAsync(Guid? actingUserId, CancellationToken cancellationToken = default)
     {
-        return StopAsync(MagpieExitCodes.Restart, "Restart", actingUserId, cancellationToken);
+        return StopAsync(MagpieExitCodes.Restart, "Restart", actingUserId, null, cancellationToken);
     }
 
-    private async Task StopAsync(
+    public Task<bool> RequestRestartAsync(
+        Guid? actingUserId,
+        Func<CancellationToken, Task<bool>> prepare,
+        CancellationToken cancellationToken = default)
+    {
+        return StopAsync(MagpieExitCodes.Restart, "Restart", actingUserId, prepare, cancellationToken);
+    }
+
+    private async Task<bool> StopAsync(
         int exitCode,
         string operation,
         Guid? actingUserId,
+        Func<CancellationToken, Task<bool>>? prepare,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -79,6 +88,38 @@ internal sealed class MagpieSystem(
             hostStatus.IsShutdownRequested = true;
         }
 
+        var stopped = false;
+        try
+        {
+            if (prepare is not null && !await prepare(cancellationToken).ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            await AuditStopAsync(operation, actingUserId, cancellationToken).ConfigureAwait(false);
+            if (hostStatus.Mode is HostMode.Sentinel or HostMode.WindowsService or HostMode.Systemd)
+            {
+                hostStatus.ShutdownExitCode = exitCode;
+            }
+
+            lifetime.StopApplication();
+            stopped = true;
+            return true;
+        }
+        finally
+        {
+            if (!stopped)
+            {
+                lock (hostStatus)
+                {
+                    hostStatus.IsShutdownRequested = false;
+                }
+            }
+        }
+    }
+
+    private async Task AuditStopAsync(string operation, Guid? actingUserId, CancellationToken cancellationToken)
+    {
         try
         {
             await auditRecordRepository.CreateAsync(
@@ -96,25 +137,6 @@ internal sealed class MagpieSystem(
         catch (Exception exception)
         {
             logger.LogWarning(exception, "The {Operation} audit record could not be written", operation);
-        }
-
-        try
-        {
-            if (hostStatus.Mode is HostMode.Sentinel or HostMode.WindowsService or HostMode.Systemd)
-            {
-                hostStatus.ShutdownExitCode = exitCode;
-            }
-
-            lifetime.StopApplication();
-        }
-        catch
-        {
-            lock (hostStatus)
-            {
-                hostStatus.IsShutdownRequested = false;
-            }
-
-            throw;
         }
     }
 }

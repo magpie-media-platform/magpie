@@ -688,66 +688,32 @@ internal sealed class ContentFileService(
         }
 
         using var paths = fileSystem.AcquireImportPaths([target.FilePath]);
-        var fileExists = fileSystem.FileExists(target.FilePath);
-        if (!fileExists)
-        {
-            logger.LogWarning(
-                "The content service removes the row for media file {MediaFileId}, missing on disk at " +
-                "{FilePath}",
-                mediaFileId,
-                target.FilePath);
-        }
+        return await DeleteFileAndRecordAsync(contentHierarchyItemId, target, null, actingUserId, cancellationToken)
+            .ConfigureAwait(false);
+    }
 
-        var (removed, fulfillmentChanged) = await RemoveAssociationAsync(
-            contentHierarchyItemId,
-            target,
-            "FileDeleted",
-            fileExists
-                ? $"Deleted {Path.GetFileName(target.FilePath)} from the host."
-                : $"Removed the missing file {Path.GetFileName(target.FilePath)} from content.",
-            completeIfAlreadyRemoved: fileExists,
-            keepOtherItems: false,
-            actingUserId,
+    public async Task<DeleteContentFileResult> DeleteSupersededAsync(
+        MediaFileCleanupRow planned,
+        Guid? actingUserId,
+        CancellationToken cancellationToken = default)
+    {
+        var target = await GetOwnedOrCoveredMediaFileAsync(
+            planned.CurrentItemId,
+            planned.MediaFileId,
             cancellationToken).ConfigureAwait(false);
-
-        var fileDeleted = false;
-        if (fileExists)
+        if (target is null)
         {
-            try
-            {
-                fileSystem.DeleteFile(target.FilePath);
-                fileDeleted = true;
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(
-                    ex,
-                    "The content service deleted media file {MediaFileId} from the database but failed to " +
-                    "delete {FilePath} from disk",
-                    mediaFileId,
-                    target.FilePath);
-                await auditRecordRepository.CreateAsync(
-                    new AuditRecord
-                    {
-                        Category = AuditCategories.Content,
-                        Operation = "FileDeleteFailed",
-                        EntityType = nameof(MediaFile),
-                        EntityId = target.Id.ToString(),
-                        ParentEntityId = contentHierarchyItemId.ToString(),
-                        Detail = $"Deleted the content row but could not delete {target.FilePath}.",
-                        Timestamp = timeProvider.GetUtcNow().UtcDateTime,
-                        UserId = actingUserId
-                    },
-                    cancellationToken).ConfigureAwait(false);
-                throw new MediaFileDeletionException($"Failed to delete {target.FilePath} from disk.", ex);
-            }
+            return new DeleteContentFileResult();
         }
 
-        return new DeleteContentFileResult
+        if (planned.FilePath != target.FilePath || planned.KeepFilePath is not { } keepFilePath)
         {
-            Deleted = fileDeleted || removed,
-            FulfillmentChanged = fulfillmentChanged
-        };
+            throw new InvalidOperationException("The cleanup plan no longer matches the files.");
+        }
+
+        using var paths = fileSystem.AcquireImportPaths([target.FilePath, keepFilePath]);
+        return await DeleteFileAndRecordAsync(planned.CurrentItemId, target, planned, actingUserId, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public async Task<MediaFile?> ReplaceAsync(
@@ -974,6 +940,123 @@ internal sealed class ContentFileService(
                 return mediaFile;
             },
             cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<DeleteContentFileResult> DeleteFileAndRecordAsync(
+        Guid contentHierarchyItemId,
+        MediaFile target,
+        MediaFileCleanupRow? planned,
+        Guid? actingUserId,
+        CancellationToken cancellationToken)
+    {
+        var fileExists = fileSystem.FileExists(target.FilePath);
+        try
+        {
+            return await transactionManager.ExecuteWithTransactionAsync(
+                async ct =>
+                {
+                    await LockFulfillmentLineageAsync(contentHierarchyItemId, ct).ConfigureAwait(false);
+                    if (!await IsUnchangedAsync(target, ct).ConfigureAwait(false))
+                    {
+                        return new DeleteContentFileResult();
+                    }
+
+                    if (planned is not null && !await IsReplacedAsync(target, planned, ct).ConfigureAwait(false))
+                    {
+                        throw new InvalidOperationException(
+                            "The copy that stays has changed or does not cover every item. This file was not deleted.");
+                    }
+
+                    var (removed, fulfillmentChanged) = await RemoveAssociationAsync(
+                        contentHierarchyItemId,
+                        target,
+                        "FileDeleted",
+                        fileExists
+                            ? $"Deleted {Path.GetFileName(target.FilePath)} from the host."
+                            : $"Removed the missing file {Path.GetFileName(target.FilePath)} from content.",
+                        completeIfAlreadyRemoved: fileExists,
+                        keepOtherItems: false,
+                        actingUserId,
+                        ct).ConfigureAwait(false);
+                    if (fileExists)
+                    {
+                        DeleteFromDisk(target);
+                    }
+                    else
+                    {
+                        logger.LogWarning(
+                            "The content service removed the row for media file {MediaFileId}, missing on disk at " +
+                            "{FilePath}",
+                            target.Id,
+                            target.FilePath);
+                    }
+
+                    return new DeleteContentFileResult
+                    {
+                        Deleted = fileExists || removed,
+                        FulfillmentChanged = fulfillmentChanged
+                    };
+                },
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (MediaFileDeletionException ex)
+        {
+            logger.LogError(ex, "The content service kept media file {MediaFileId}", target.Id);
+            await auditRecordRepository.CreateAsync(
+                new AuditRecord
+                {
+                    Category = AuditCategories.Content,
+                    Operation = "FileDeleteFailed",
+                    EntityType = nameof(MediaFile),
+                    EntityId = target.Id.ToString(),
+                    ParentEntityId = contentHierarchyItemId.ToString(),
+                    Detail = ex.Message,
+                    Timestamp = timeProvider.GetUtcNow().UtcDateTime,
+                    UserId = actingUserId
+                },
+                CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private void DeleteFromDisk(MediaFile file)
+    {
+        try
+        {
+            fileSystem.DeleteFile(file.FilePath);
+        }
+        catch (Exception ex)
+        {
+            throw new MediaFileDeletionException($"Could not delete {file.FilePath}. {ex.Message}", ex);
+        }
+    }
+
+    private async Task<bool> IsUnchangedAsync(MediaFile target, CancellationToken cancellationToken)
+    {
+        var current = await mediaFileRepository.GetByIdAsync(target.Id, cancellationToken).ConfigureAwait(false);
+        return current is not null &&
+            current.FilePath == target.FilePath &&
+            current.ContentItemId == target.ContentItemId &&
+            ItemsOf(current).ToHashSet().SetEquals(ItemsOf(target));
+    }
+
+    private async Task<bool> IsReplacedAsync(
+        MediaFile target,
+        MediaFileCleanupRow planned,
+        CancellationToken cancellationToken)
+    {
+        if (planned.KeepMediaFileId is not { } keepId || keepId == target.Id)
+        {
+            return false;
+        }
+
+        var keep = await mediaFileRepository.GetByIdAsync(keepId, cancellationToken).ConfigureAwait(false);
+        return keep is not null &&
+            keep.FilePath == planned.KeepFilePath &&
+            keep.ContentItemId == target.ContentItemId &&
+            !fileSystem.PathsEqual(keep.FilePath, target.FilePath) &&
+            fileSystem.FileExists(keep.FilePath) &&
+            !ItemsOf(target).Except(ItemsOf(keep)).Any();
     }
 
     private async Task RemoveReplacedFileAsync(
@@ -1609,56 +1692,58 @@ internal sealed class ContentFileService(
         IReadOnlyCollection<ContentHierarchyItem> items,
         CancellationToken cancellationToken = default)
     {
-        var abandoned = new List<MediaFile>();
-        foreach (var file in items.SelectMany(item => item.ContentItem?.MediaFiles ?? []))
+        var files = new List<MediaFile>();
+        foreach (var file in items
+            .Select(item => item.ContentItem)
+            .OfType<ContentItem>()
+            .SelectMany(content => content.MediaFiles.Concat(content.CoveringMediaFiles))
+            .DistinctBy(file => file.Id))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (file.Coverage.Count > 0 &&
-                await mediaFileRepository.GetByIdAsync(file.Id, cancellationToken).ConfigureAwait(false) is not null)
+            if (await mediaFileRepository.GetByIdAsync(file.Id, cancellationToken).ConfigureAwait(false) is null)
             {
-                continue;
+                files.Add(file);
             }
+        }
 
-            try
+        var moves = new List<PathFileMove>();
+        var failedPath = "the media files";
+        IDisposable? paths = null;
+        try
+        {
+            paths = fileSystem.AcquireImportPaths([.. files.Select(file => file.FilePath)]);
+            foreach (var file in files)
             {
-                using var paths = fileSystem.AcquireImportPaths([file.FilePath]);
+                failedPath = file.FilePath;
                 if (!fileSystem.FileExists(file.FilePath))
                 {
                     logger.LogWarning("Media file {MediaFileId} is missing from {FilePath}", file.Id, file.FilePath);
                     continue;
                 }
 
-                fileSystem.DeleteFile(file.FilePath);
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(
-                    ex,
-                    "Could not delete media file {MediaFileId} from {FilePath}",
+                var move = new PathFileMove(
                     file.Id,
-                    file.FilePath);
-                abandoned.Add(file);
+                    file.FilePath,
+                    FileSystemPath.ReplacementBackupPath(file.FilePath, Guid.NewGuid().ToString("N")));
+                fileSystem.Move(move.SourcePath, move.DestinationPath);
+                moves.Add(move);
+            }
+
+            while (moves.Count > 0)
+            {
+                failedPath = moves[^1].SourcePath;
+                fileSystem.DeleteFile(moves[^1].DestinationPath);
+                moves.RemoveAt(moves.Count - 1);
             }
         }
-
-        if (abandoned.Count == 0)
+        catch (Exception ex)
         {
-            return;
+            RevertPathMoves(moves);
+            throw new MediaFileDeletionException($"Could not delete {failedPath}. {ex.Message}", ex);
         }
-
-        await auditRecordRepository.CreateAsync(
-            new AuditRecord
-            {
-                Category = AuditCategories.Content,
-                Operation = "FileDeleteFailed",
-                EntityType = nameof(MediaFile),
-                EntityId = abandoned[0].Id.ToString(),
-                Detail = $"Deleted the content rows but could not delete {abandoned.Count} media files: " +
-                    string.Join(", ", abandoned.Take(10).Select(file => file.FilePath)),
-                Timestamp = timeProvider.GetUtcNow().UtcDateTime
-            },
-            cancellationToken).ConfigureAwait(false);
+        finally
+        {
+            paths?.Dispose();
+        }
     }
 
     private static string ToMediaFilePathKey(string filePath) =>

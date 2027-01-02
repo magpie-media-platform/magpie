@@ -16,7 +16,6 @@ using Magpie.Models;
 using Magpie.Models.Arguments;
 using Magpie.Models.Data;
 using Magpie.Models.Enums;
-using Magpie.Sdk.Events;
 using Magpie.Sdk.Jobs;
 using Magpie.Sdk.Services;
 
@@ -160,26 +159,6 @@ internal sealed class JobRuntimeBackgroundService(
         return trigger.CreatedAt == default ? fallback : trigger.CreatedAt;
     }
 
-    private static bool TryGetJobCancellationRequest(
-        MagpieEvent magpieEvent,
-        out Guid executionId,
-        out string ownerNodeId)
-    {
-        executionId = default;
-        ownerNodeId = string.Empty;
-        if (magpieEvent is null ||
-            !string.Equals(magpieEvent.Name, "job.cancellation.requested", StringComparison.Ordinal) ||
-            !magpieEvent.Context.TryGetValue(MagpieEvents.Keys.ExecutionId, out var rawExecutionId) ||
-            !Guid.TryParse(rawExecutionId, out executionId) ||
-            !magpieEvent.Context.TryGetValue("execution.ownerNodeId", out var rawOwnerNodeId))
-        {
-            return false;
-        }
-
-        ownerNodeId = rawOwnerNodeId;
-        return true;
-    }
-
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await databaseMigration.Completion.WaitAsync(stoppingToken).ConfigureAwait(false);
@@ -200,8 +179,7 @@ internal sealed class JobRuntimeBackgroundService(
             AdmissionLoopAsync(stoppingToken),
             DueTriggerLoopAsync(stoppingToken),
             SchedulerHealLoopAsync(stoppingToken),
-            StaleCleanupLoopAsync(stoppingToken),
-            CancellationSubscriptionAsync(stoppingToken)).ConfigureAwait(false);
+            StaleCleanupLoopAsync(stoppingToken)).ConfigureAwait(false);
 
         await WaitForImmediateOutstandingAsync().ConfigureAwait(false);
 
@@ -803,61 +781,6 @@ internal sealed class JobRuntimeBackgroundService(
                 .TryRecoverInactiveAsync(job, "Cancellation not acknowledged before node crash", cancellationToken)
                 .ConfigureAwait(false);
         }
-    }
-
-    private async Task CancellationSubscriptionAsync(CancellationToken stoppingToken)
-    {
-        logger.LogInformation("The job cancellation subscriber started for node {NodeId}", hostEnvironment.NodeId);
-
-        try
-        {
-            using var listener = eventBus.CreateListener(
-                "job.cancellation.requested",
-                localOnly: false,
-                callSite: "cancellation");
-            await foreach (var magpieEvent in listener.ReadAllAsync(stoppingToken).ConfigureAwait(false))
-            {
-                if (!TryGetJobCancellationRequest(magpieEvent, out var executionId, out var ownerNodeId))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    await DispatchCancellationAsync(executionId, ownerNodeId, stoppingToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    logger.LogError(
-                        ex,
-                        "An unhandled error stopped the job cancellation for execution {ExecutionId}",
-                        executionId);
-                }
-            }
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-        }
-
-        logger.LogInformation("The job cancellation subscriber stopped");
-    }
-
-    internal async Task DispatchCancellationAsync(
-        Guid executionId,
-        string ownerNodeId,
-        CancellationToken cancellationToken)
-    {
-        if (!string.IsNullOrWhiteSpace(ownerNodeId) &&
-            !string.Equals(ownerNodeId, hostEnvironment.NodeId, StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        await runtime.TryCancelAsync(executionId, cancellationToken).ConfigureAwait(false);
     }
 
     internal async Task ReclaimOwnOrphanedRunningAsync(CancellationToken cancellationToken)

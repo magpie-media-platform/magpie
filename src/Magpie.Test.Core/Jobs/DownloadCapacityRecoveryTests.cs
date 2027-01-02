@@ -62,6 +62,7 @@ public sealed class DownloadCapacityRecoveryTests
     private Mock<IContentFileService> _rename = null!;
     private ContentHierarchyItem _node = null!;
     private ContentItem _content = null!;
+    private ContentItem _otherContent = null!;
     private Mock<IContentRepository> _contents = null!;
     private Mock<IReleaseEvaluationService> _evaluation = null!;
     private IMediaFileRepository _media = null!;
@@ -143,6 +144,22 @@ public sealed class DownloadCapacityRecoveryTests
         };
         _context.AddRange(content, _download);
         _context.SaveChanges();
+        var otherNode = new ContentHierarchyItem
+        {
+            Name = "Second film",
+            Slug = "second-film",
+            ContentType = "movie",
+            Level = "movie",
+            MetadataContainer = new(),
+            RootFolderId = root.Id,
+            EffectiveRootFolderId = root.Id,
+            CreatedAt = _time.GetUtcNow().UtcDateTime
+        };
+        _context.Add(otherNode);
+        _context.SaveChanges();
+        _otherContent = new ContentItem { ContentHierarchyItemId = otherNode.Id };
+        _context.Add(_otherContent);
+        _context.SaveChanges();
         _context.Add(new DownloadScope { DownloadId = _download.Id, ContentHierarchyItemId = node.Id });
         _context.SaveChanges();
         _context.ChangeTracker.Clear();
@@ -153,16 +170,29 @@ public sealed class DownloadCapacityRecoveryTests
         _nodes = nodes;
         nodes.Setup(repository => repository.GetLineageAsync(node.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync([node]);
+        nodes.Setup(repository => repository.GetLineageAsync(otherNode.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([otherNode]);
         var releases = new Mock<IReleaseRepository>();
         _releases = releases;
         releases.Setup(repository => repository.GetByIdAsync(_release.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(_release);
         var contents = new Mock<IContentRepository> { CallBase = true };
         _contents = contents;
+        contents.Setup(repository => repository.QueryAsync(It.IsAny<ContentItemQuery>(),
+                It.IsAny<PagingParameter>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ContentItemQuery query, PagingParameter _, SortParameter? _, CancellationToken _) =>
+                new PagedList<ContentItem>
+                {
+                    Items = new[] { _content, _otherContent }.Where(item =>
+                        query.ContentHierarchyItemId == item.ContentHierarchyItemId ||
+                        query.ContentHierarchyItemIds?.Contains(item.ContentHierarchyItemId) == true).ToList()
+                });
         var contentService = new Mock<IContentService>();
         _contentService = contentService;
         contentService.Setup(service => service.GetOrCreateContentItemAsync(node.Id, It.IsAny<DateTime>(),
             It.IsAny<Guid?>(), null, It.IsAny<CancellationToken>())).ReturnsAsync(content);
+        contentService.Setup(service => service.GetOrCreateContentItemAsync(otherNode.Id, It.IsAny<DateTime>(),
+            It.IsAny<Guid?>(), null, It.IsAny<CancellationToken>())).ReturnsAsync(_otherContent);
         var scopes = new DownloadScopeRepository(_context, transactions, audits, _downloads,
             NullLogger<DownloadScopeRepository>.Instance, _time);
         var media = new MediaFileRepository(_context, NullLogger<MediaFileRepository>.Instance, transactions,
@@ -232,6 +262,149 @@ public sealed class DownloadCapacityRecoveryTests
 
     [TearDown]
     public void TearDown() => _context.Dispose();
+
+    [TestCase("Fail", UpgradeFileHandling.Replace, DownloadFailureReason.ImportFailed)]
+    [TestCase("Replace", UpgradeFileHandling.Replace, DownloadFailureReason.ImportFailed)]
+    [TestCase("Replace", UpgradeFileHandling.KeepBoth, DownloadFailureReason.ImportFailed)]
+    [TestCase("Skip", UpgradeFileHandling.Replace, DownloadFailureReason.NoUsableContent)]
+    public async Task ExecuteAsync_KeepsTheSharedFile_WhenTheUpgradeDoesNotCoverEveryItem(
+        string collisionMode,
+        UpgradeFileHandling handling,
+        DownloadFailureReason expectedReason)
+    {
+        // Arrange
+        _content.Fulfillment = FulfillmentStatus.Upgradable;
+        await _media.CreateAsync(
+            new MediaFile
+            {
+                ContentItemId = _content.Id,
+                FilePath = _destination,
+                FileKind = "Video",
+                FileSize = 80,
+                Coverage = { new() { ContentItemId = _otherContent.Id } }
+            },
+            null).ConfigureAwait(false);
+        _context.ChangeTracker.Clear();
+        _files.Setup(files => files.FileExists(_destination)).Returns(true);
+        _files.Setup(files => files.GetStorageCapacity(It.IsAny<string>()))
+            .Returns(new StorageCapacity { VolumeId = "library-volume", AvailableBytes = 1000 });
+        _evaluation.Setup(service => service.AssessForContentAsync(
+                _release, It.IsAny<IReadOnlyList<ContentFact>>(), _node.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ReleaseAssessment { MatchResult = ReleaseMatchResult.Confident, IsAcceptable = true });
+        var root = await _roots.Object.GetByIdAsync(_node.EffectiveRootFolderId).ConfigureAwait(false);
+        root!.UpgradeFileHandling = handling;
+        _job = _job with
+        {
+            Parameters = new Dictionary<string, string>(_job.Parameters) { ["collisionMode"] = collisionMode }
+        };
+
+        // Act
+        Assert.CatchAsync<InvalidOperationException>(() => _import.ExecuteAsync(_job));
+
+        // Assert
+        var download = await _downloads.GetByIdAsync(_download.Id).ConfigureAwait(false);
+        var file = await _media.GetByPathAsync(_destination).ConfigureAwait(false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(download!.FailureReason, Is.EqualTo(expectedReason));
+            Assert.That(file!.FileSize, Is.EqualTo(80));
+            Assert.That(file.ContentItemId, Is.EqualTo(_content.Id));
+            Assert.That(file.Coverage.Select(link => link.ContentItemId), Is.EqualTo([_otherContent.Id]));
+            _files.Verify(files => files.Move(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>()), Times.Never);
+            _files.Verify(files => files.DeleteFile(It.IsAny<string>()), Times.Never);
+        }
+    }
+
+    [Test]
+    public async Task ExecuteAsync_ReplacesTheSharedFile_WhenTheUpgradeCoversEveryItem()
+    {
+        // Arrange
+        _content.Fulfillment = FulfillmentStatus.Upgradable;
+        _context.Add(new DownloadScope
+        {
+            DownloadId = _download.Id,
+            ContentHierarchyItemId = _otherContent.ContentHierarchyItemId
+        });
+        await _context.SaveChangesAsync().ConfigureAwait(false);
+        await _media.CreateAsync(
+            new MediaFile
+            {
+                ContentItemId = _content.Id,
+                FilePath = _destination,
+                FileKind = "Video",
+                FileSize = 80,
+                Coverage = { new() { ContentItemId = _otherContent.Id } }
+            },
+            null).ConfigureAwait(false);
+        _context.ChangeTracker.Clear();
+        _files.Setup(files => files.FileExists(_destination)).Returns(true);
+        _files.Setup(files => files.GetStorageCapacity(It.IsAny<string>()))
+            .Returns(new StorageCapacity { VolumeId = "library-volume", AvailableBytes = 1000 });
+        _evaluation.Setup(service => service.AssessForContentAsync(
+                _release, It.IsAny<IReadOnlyList<ContentFact>>(), _node.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ReleaseAssessment { MatchResult = ReleaseMatchResult.Confident, IsAcceptable = true });
+
+        // Act
+        await _import.ExecuteAsync(_job).ConfigureAwait(false);
+
+        // Assert
+        var file = await _media.GetByPathAsync(_destination).ConfigureAwait(false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(file!.DownloadId, Is.EqualTo(_download.Id));
+            Assert.That(file.FileSize, Is.EqualTo(100));
+            Assert.That(file.ContentItemId, Is.EqualTo(_content.Id));
+            Assert.That(file.Coverage.Select(link => link.ContentItemId), Is.EqualTo([_otherContent.Id]));
+        }
+    }
+
+    [Test]
+    public async Task ExecuteAsync_RestoresTheFile_WhenItGainsAnItemDuringTheTransfer()
+    {
+        // Arrange
+        _content.Fulfillment = FulfillmentStatus.Upgradable;
+        await _media.CreateAsync(
+            new MediaFile
+            {
+                ContentItemId = _content.Id,
+                FilePath = _destination,
+                FileKind = "Video",
+                FileSize = 80
+            },
+            null).ConfigureAwait(false);
+        _context.ChangeTracker.Clear();
+        _files.Setup(files => files.FileExists(_destination)).Returns(true);
+        _files.Setup(files => files.GetStorageCapacity(It.IsAny<string>()))
+            .Returns(new StorageCapacity { VolumeId = "library-volume", AvailableBytes = 1000 });
+        _evaluation.Setup(service => service.AssessForContentAsync(
+                _release, It.IsAny<IReadOnlyList<ContentFact>>(), _node.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ReleaseAssessment { MatchResult = ReleaseMatchResult.Confident, IsAcceptable = true });
+        var prior = await _media.GetByPathAsync(_destination).ConfigureAwait(false);
+        var backup = $"{_destination}.magpie-replace-{_download.Id:N}.orig";
+        _files.Setup(files => files.GetFileIdentity(_download.OutputPath!)).Returns("download-source");
+        _files.Setup(files => files.Move(_destination, backup, false)).Callback(() =>
+        {
+            _context.MediaFileCoverages.Add(new() { MediaFileId = prior!.Id, ContentItemId = _otherContent.Id });
+            _context.SaveChanges();
+            _context.ChangeTracker.Clear();
+        });
+        _files.Setup(files => files.DeleteFile(_destination)).Callback(() =>
+            _files.Setup(files => files.GetFileSize(_destination)).Throws<FileNotFoundException>());
+
+        // Act
+        var error = Assert.CatchAsync<InvalidOperationException>(() => _import.ExecuteAsync(_job));
+
+        // Assert
+        var file = await _media.GetByPathAsync(_destination).ConfigureAwait(false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error!.Message, Does.Contain("changed during import"));
+            Assert.That(file!.DownloadId, Is.Null);
+            Assert.That(file.Coverage.Select(link => link.ContentItemId), Is.EqualTo([_otherContent.Id]));
+            _files.Verify(files => files.Move(backup, _destination, false), Times.Once);
+            _files.Verify(files => files.DeleteFile(backup), Times.Never);
+        }
+    }
 
     [Test]
     public async Task ExecuteAsync_CancelsWithoutFailure_WhenAnotherAttemptOfTheTransferImportedTheFile()
@@ -1244,8 +1417,9 @@ public sealed class DownloadCapacityRecoveryTests
         var stuck = await _downloads.ListStuckCandidatesAsync(_time.GetUtcNow().UtcDateTime,
             _time.GetUtcNow().UtcDateTime).ConfigureAwait(false);
         var cleanup = await _downloads.ListCleanupCandidatesAsync().ConfigureAwait(false);
-        var markedStuck = await _downloads.MarkStuckAsync(_download.Id, "Film", _download.CreatedAt,
-            TimeSpan.FromMinutes(1), _time.GetUtcNow().UtcDateTime, null, null).ConfigureAwait(false);
+        var markedStuck = await _downloads.MarkStuckAsync(_download.Id, "Film", DownloadStatus.Importing,
+            _download.CreatedAt, TimeSpan.FromMinutes(1), _time.GetUtcNow().UtcDateTime, null, null)
+            .ConfigureAwait(false);
         var held = await _downloads.GetByIdAsync(_download.Id).ConfigureAwait(false);
 
         // Assert

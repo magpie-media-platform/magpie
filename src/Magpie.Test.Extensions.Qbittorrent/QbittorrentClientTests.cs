@@ -5,11 +5,14 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 
 using Magpie.Extensions.Qbittorrent;
 using Magpie.Models;
+using Magpie.Models.Enums;
 using Magpie.Sdk.Caching;
+using Magpie.Sdk.Services;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -32,6 +35,8 @@ public class QbittorrentClientTests
     private MockHttpMessageHandler _handler = null!;
     private HttpClient _http = null!;
     private IQbittorrentClient _client = null!;
+    private QbittorrentDownloadClientIntegration _integration = null!;
+    private Dictionary<string, string> _settings = null!;
     private Mock<ICache> _cache = null!;
     private ICacheFactory _cacheFactory = null!;
     private QbittorrentSettings _anonymousSettings = null!;
@@ -48,10 +53,13 @@ public class QbittorrentClientTests
             .Returns(_cache.Object);
         _cacheFactory = factory.Object;
         _client = new QbittorrentClient(_http, NullLogger<QbittorrentClient>.Instance, _cacheFactory);
-        _anonymousSettings = QbittorrentSettings.Parse(new Dictionary<string, string>
-        {
-            ["host"] = "http://qbit.local:8080"
-        });
+        _integration = new QbittorrentDownloadClientIntegration(
+            NullLogger<QbittorrentDownloadClientIntegration>.Instance,
+            _client,
+            Mock.Of<IHttpClientFactory>(),
+            Mock.Of<IIndexerService>());
+        _settings = new Dictionary<string, string> { ["host"] = "http://qbit.local:8080" };
+        _anonymousSettings = QbittorrentSettings.Parse(_settings);
         _credentialSettings = QbittorrentSettings.Parse(new Dictionary<string, string>
         {
             ["host"] = "http://qbit.local:8080",
@@ -216,6 +224,58 @@ public class QbittorrentClientTests
             Assert.That(torrents[0].Hash, Is.EqualTo(Hash));
             Assert.That(torrents[0].Name, Is.EqualTo("Release"));
             Assert.That(_handler.GetMatchCount(request), Is.EqualTo(1));
+        }
+
+        _handler.VerifyNoOutstandingExpectation();
+    }
+
+    [TestCase(HttpStatusCode.NoContent, "")]
+    [TestCase(HttpStatusCode.OK, "")]
+    [TestCase(HttpStatusCode.OK, " \r\n\t")]
+    [TestCase(HttpStatusCode.OK, "null")]
+    [TestCase(HttpStatusCode.OK, "{}")]
+    [TestCase(HttpStatusCode.OK, "[null]")]
+    [TestCase(HttpStatusCode.OK, "[{}]")]
+    [TestCase(HttpStatusCode.OK, "[{\"hash\":\"" + Hash + "\"},{\"hash\":\" \"}]")]
+    public async Task GetDownloadsAsync_ReportsLookupFailures_WhenTheTorrentListIsInvalid(
+        HttpStatusCode status,
+        string body)
+    {
+        // Arrange
+        const string secondHash = "1111111111111111111111111111111111111111";
+        _handler.Expect(HttpMethod.Get, "http://qbit.local:8080/api/v2/torrents/info")
+            .Respond(status, "application/json", body);
+
+        // Act
+        var result = await _integration.GetDownloadsAsync([Hash, secondHash], _settings).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Statuses, Is.Empty);
+            Assert.That(result.Failures.Keys, Is.EquivalentTo([Hash, secondHash]));
+            Assert.That(result.Failures.Values, Is.All.InstanceOf<JsonException>());
+        }
+
+        _handler.VerifyNoOutstandingExpectation();
+    }
+
+    [Test]
+    public async Task GetDownloadsAsync_ReportsMissingTorrent_WhenTheClientReturnsAnEmptyArray()
+    {
+        // Arrange
+        _handler.Expect(HttpMethod.Get, "http://qbit.local:8080/api/v2/torrents/info")
+            .Respond("application/json", "[]");
+
+        // Act
+        var result = await _integration.GetDownloadsAsync([Hash], _settings).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Failures, Is.Empty);
+            Assert.That(result.Statuses[Hash].Status, Is.EqualTo(DownloadStatus.Failed));
+            Assert.That(result.Statuses[Hash].StatusReason, Is.EqualTo("Torrent not found in client"));
         }
 
         _handler.VerifyNoOutstandingExpectation();
@@ -581,6 +641,20 @@ public class QbittorrentClientTests
             Assert.That(exception.Transient, Is.False);
         }
 
+        _handler.VerifyNoOutstandingExpectation();
+    }
+
+    [Test]
+    public void FindTorrentByNameAsync_Throws_WhenTheClientReturnsNull()
+    {
+        // Arrange
+        _handler.Expect(HttpMethod.Get, "http://qbit.local:8080/api/v2/torrents/info")
+            .Respond("application/json", "null");
+
+        // Act
+        Assert.ThrowsAsync<JsonException>(() => _client.FindTorrentByNameAsync(_anonymousSettings, "Release", default));
+
+        // Assert
         _handler.VerifyNoOutstandingExpectation();
     }
 

@@ -227,6 +227,60 @@ public sealed class DownloadRefreshJobAcquisitionTests
         _context.Dispose();
     }
 
+    [TestCase(DownloadStatus.Downloading)]
+    [TestCase(DownloadStatus.Queued)]
+    [TestCase(DownloadStatus.Paused)]
+    public async Task ExecuteAsync_RestartsTheInactivityTimer_WhenAHoldEnds(DownloadStatus status)
+    {
+        // Arrange
+        await _context.Downloads.Where(d => d.Id == LeadingId)
+            .ExecuteUpdateAsync(s => s.SetProperty(d => d.HeldByPolicy, true)).ConfigureAwait(false);
+        _statuses["leading"] = new() { ExternalId = "leading", Status = status, ProgressPercent = 40m };
+
+        // Act
+        await _subject.ExecuteAsync(_jobContext).ConfigureAwait(false);
+
+        // Assert
+        var download = _context.Downloads.AsNoTracking().Single(d => d.Id == LeadingId);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(download.HeldByPolicy, Is.False);
+            Assert.That(
+                download.LastProgressAt,
+                Is.EqualTo(new DateTime(2026, 9, 23, 12, 0, 0, DateTimeKind.Utc)));
+        }
+    }
+
+    [TestCase(DownloadStatus.Downloading, true)]
+    [TestCase(DownloadStatus.Queued, true)]
+    [TestCase(DownloadStatus.Paused, true)]
+    [TestCase(DownloadStatus.Stalled, true)]
+    [TestCase(DownloadStatus.Grabbed, true)]
+    [TestCase(DownloadStatus.Downloaded, false)]
+    public async Task ExecuteAsync_HoldsAnImportedDownload_WhenItsTransferIsNotComplete(
+        DownloadStatus status,
+        bool held)
+    {
+        // Arrange
+        await _context.Downloads.Where(d => d.Id == LeadingId)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(d => d.Status, DownloadStatus.Imported)
+                .SetProperty(d => d.HeldByPolicy, true))
+            .ConfigureAwait(false);
+        _statuses["leading"] = new() { ExternalId = "leading", Status = status, ProgressPercent = 90m };
+
+        // Act
+        await _subject.ExecuteAsync(_jobContext).ConfigureAwait(false);
+
+        // Assert
+        var download = _context.Downloads.AsNoTracking().Single(d => d.Id == LeadingId);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(download.Status, Is.EqualTo(DownloadStatus.Imported));
+            Assert.That(download.HeldByPolicy, Is.EqualTo(held));
+        }
+    }
+
     [Test]
     public async Task ExecuteAsync_SetsLatestInFlightStatus_WhenAProgressTickChangesTheLatestDownload()
     {

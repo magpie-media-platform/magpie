@@ -178,12 +178,29 @@ function bulkDownloads(route: string, { filter, excludeIds }: DownloadBulkArgs):
     return apiPost<DownloadBulkActionResult>(route, { filter: { ...filter, excludeIds } });
 }
 
-function bulkForgetDownloads(args: DownloadBulkArgs): Promise<DownloadBulkActionResult> {
-    return bulkDownloads('/downloads/bulk/delete', args);
+export async function resolveDownloadIds(
+    { filter, excludeIds }: DownloadBulkArgs,
+    signal: AbortSignal,
+): Promise<string[]> {
+    const ids = new Set<string>();
+    let hasMore = true;
+    for (let pageNumber = 1; hasMore; pageNumber++) {
+        const params = { ...filter, pageNumber, pageSize: 500, sortBy: 'CreatedAt', sortDirection: 'Ascending' };
+        const page = await apiGet<PagedDownloads>(buildUrl('/downloads', params), { signal });
+        page.items.forEach((download) => ids.add(download.id));
+        hasMore = page.items.length > 0 && pageNumber * params.pageSize < page.totalItems;
+    }
+
+    excludeIds.forEach((id) => ids.delete(id));
+    return [...ids];
 }
 
-function bulkRemoveDownloads(args: DownloadBulkArgs): Promise<DownloadBulkActionResult> {
-    return bulkDownloads('/downloads/bulk/remove', args);
+function bulkForgetDownloads(ids: string[]): Promise<DownloadBulkActionResult> {
+    return apiPost<DownloadBulkActionResult>('/downloads/bulk/delete', { ids });
+}
+
+function bulkRemoveDownloads(ids: string[]): Promise<DownloadBulkActionResult> {
+    return apiPost<DownloadBulkActionResult>('/downloads/bulk/remove', { ids });
 }
 
 function bulkPauseDownloads(args: DownloadBulkArgs): Promise<DownloadBulkActionResult> {

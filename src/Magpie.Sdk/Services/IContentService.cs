@@ -266,7 +266,7 @@ public interface IContentService
     /// <param name="externalIdKey">The external id source</param>
     /// <param name="externalId">The external id value</param>
     /// <param name="contentType">The content type slug</param>
-    /// <param name="levelSlug">The target root level slug</param>
+    /// <param name="levelSlug">The level slug of the item</param>
     /// <param name="rootFolderId">The target root folder id</param>
     /// <param name="monitoring">The monitoring override</param>
     /// <param name="qualityTierListId">The quality tier list id</param>

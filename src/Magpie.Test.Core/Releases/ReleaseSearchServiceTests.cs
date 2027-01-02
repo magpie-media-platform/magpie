@@ -476,6 +476,111 @@ public sealed class ReleaseSearchServiceTests
         _cacheStore.Dispose();
     }
 
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    public async Task SearchAsync_RemovesOnlyExplicitlyRejectedMatches_WhenAnotherConnectionIsUnavailable(
+        bool quarantined,
+        bool missingHash)
+    {
+        // Arrange
+        var otherIndexerId = Guid.NewGuid();
+        _indexers.Setup(repository => repository.ListAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new Indexer { Id = _indexerId, ProviderType = "test-indexer", Name = "Healthy" },
+                new Indexer { Id = otherIndexerId, ProviderType = "second-test-indexer", Name = "Offline" }
+            ]);
+        _indexerConnections.Setup(repository => repository.ListAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new IndexerConnection { Id = _connectionId, IndexerId = _indexerId, Name = "Healthy", Enabled = true },
+                new IndexerConnection
+                {
+                    Id = Guid.NewGuid(), IndexerId = otherIndexerId, Name = "Offline", Enabled = true,
+                    Status = quarantined ? IntegrationHealthStatus.Quarantined : IntegrationHealthStatus.Healthy,
+                    LastChecked = DateTime.UtcNow
+                }
+            ]);
+        _secondIndexerIntegration.Setup(integration => integration.SearchAsync(
+                It.IsAny<ReleaseSearchRequest>(), It.IsAny<IReadOnlyDictionary<string, string>>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("Provider unavailable."));
+        var stale = new Release
+        {
+            Id = Guid.NewGuid(),
+            IndexerId = _indexerId,
+            ExternalId = "reused",
+            Protocol = "torrent",
+            Title = "Wrong.Show",
+            InfoUrl = new Uri("https://tracker.test/old"),
+            IdentityKeys = { new ReleaseIdentityKey { Authority = "btih", Value = "old" } }
+        };
+        var other = stale with
+        {
+            Id = Guid.NewGuid(),
+            InfoUrl = new Uri("https://tracker.test/other"),
+            IdentityKeys = [new ReleaseIdentityKey { Authority = "btih", Value = "other" }]
+        };
+        var unseen = new Release
+        {
+            Id = Guid.NewGuid(),
+            IndexerId = otherIndexerId,
+            ExternalId = "unseen",
+            Protocol = "torrent",
+            Title = "Unseen.Show"
+        };
+        var uncertain = unseen with { Id = Guid.NewGuid(), IndexerId = _indexerId, ExternalId = "unknown" };
+        var unmatched = unseen with { Id = Guid.NewGuid(), IndexerId = _indexerId, ExternalId = "unmatched" };
+        _releaseEvaluationService.Setup(service => service.AssessMatch(
+                It.Is<Release>(release => release.ExternalId == "unknown"),
+                It.IsAny<IReadOnlyList<ContentFact>>(), It.IsAny<ReleaseEvaluationContext>()))
+            .Returns(new ReleaseAssessment { MatchResult = ReleaseMatchResult.Indeterminate });
+        _indexerIntegration.Setup(integration => integration.SearchAsync(
+                It.IsAny<ReleaseSearchRequest>(), It.IsAny<IReadOnlyDictionary<string, string>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new Release
+                {
+                    Protocol = "torrent", Title = stale.Title, ExternalId = stale.ExternalId, InfoUrl = stale.InfoUrl,
+                    IdentityKeys = missingHash ? [] : [new ReleaseIdentityKey { Authority = "btih", Value = "old" }]
+                },
+                new Release { Protocol = "torrent", Title = "Unknown.Show", ExternalId = "unknown" },
+                new Release { Protocol = "torrent", Title = "Other.Show", ExternalId = "unmatched" }
+            ]);
+        _factProvider.Setup(provider => provider.IsMatch(It.IsAny<ContentTarget>(),
+                It.IsAny<IReadOnlyList<IReadOnlyList<ContentFact>>>(), It.IsAny<Release>(),
+                It.IsAny<IReadOnlyList<ContentFact>>()))
+            .Returns(ReleaseMatchResult.NoMatch);
+        _releaseRepository.Setup(repository => repository.QueryAsync(
+                It.IsAny<ReleaseQuery>(), It.IsAny<PagingParameter>(), It.IsAny<SortParameter?>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedList<Release> { Items = [other, stale, unseen, uncertain], TotalItems = 4 });
+        var scopes = new[] { stale, other, unseen, uncertain, unmatched }.Select(release => new ReleaseScope
+        {
+            Id = Guid.NewGuid(),
+            ReleaseId = release.Id,
+            ContentHierarchyItemId = _contentHierarchyItemId,
+            Status = release.Id == unmatched.Id ? ReleaseScopeStatus.Unmatched : ReleaseScopeStatus.Matched
+        }).ToList();
+        _releaseScopeRepository.Setup(repository => repository.QueryAsync(
+                It.Is<ReleaseScopeQuery>(query => query.ContentHierarchyItemId == _contentHierarchyItemId),
+                It.IsAny<PagingParameter>(), It.IsAny<SortParameter?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedList<ReleaseScope> { Items = scopes, TotalItems = scopes.Count });
+
+        // Act
+        await _subject.SearchAsync(_contentHierarchyItemId, _userId, null, null, null).ConfigureAwait(false);
+
+        // Assert
+        _releaseScopeRepository.Verify(repository =>
+            repository.DeleteAsync(scopes[0].Id, null, It.IsAny<CancellationToken>()), Times.Once);
+        _releaseScopeRepository.Verify(repository => repository.DeleteAsync(
+            It.Is<Guid>(id => id != scopes[0].Id), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
+        _releaseRepository.Verify(repository => repository.CreateAsync(
+            It.IsAny<Release>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Test]
     public async Task SearchAsync_CompletesAndKeepsOtherResults_WhenAnIndexerConnectionThrows()
     {

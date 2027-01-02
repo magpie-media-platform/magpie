@@ -314,6 +314,33 @@ public sealed class JobExecutionRepositoryTests
             Is.EquivalentTo(expectedItemIds));
     }
 
+    [Test]
+    public async Task CreateAsync_WidensTheQueuedReconciliation_WhenAFullScanIsRequested()
+    {
+        // Arrange
+        var scoped = new JobExecution
+        {
+            JobType = "MediaFileReconciliation",
+            Scope = JobScope.Administrative,
+            Status = JobExecutionStatus.Queued,
+            LockPartition = "MediaFileReconciliation",
+            Parameters = new Dictionary<string, string> { ["rootFolderId"] = Guid.NewGuid().ToString("D") }
+        };
+        var queued = await _subject.CreateAsync(scoped, _userId).ConfigureAwait(false);
+
+        // Act
+        var full = await _subject.CreateAsync(
+            scoped with { Id = Guid.NewGuid(), Parameters = new Dictionary<string, string>() },
+            _userId).ConfigureAwait(false);
+
+        // Assert
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(full.Id, Is.EqualTo(queued.Id));
+            Assert.That(full.Parameters, Is.Empty);
+        }
+    }
+
     [TestCase("true", "item-b", "true", null, "; set flag to true, removed scope")]
     [TestCase("false", "item-a", "false", "item-a", "; updated queue eligibility or the waiting reason")]
     [TestCase("true", null, "true", null, "; set flag to true, removed scope")]
@@ -810,6 +837,7 @@ public sealed class JobExecutionRepositoryTests
                 [
                     new(ContentFulfillmentReconciliationJob.Spec, typeof(ContentFulfillmentReconciliationJob)),
                     new(DownloadImportItemJob.Spec, typeof(DownloadImportItemJob)),
+                    new(MediaFileReconciliationJob.Spec, typeof(MediaFileReconciliationJob)),
                     new(MediaInfoExtractScanJob.Spec, typeof(MediaInfoExtractScanJob)),
                     new(MediaServerRefreshJob.Spec, typeof(MediaServerRefreshJob)),
                     new(ReleaseSearchItemJob.Spec, typeof(ReleaseSearchItemJob)),

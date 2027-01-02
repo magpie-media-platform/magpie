@@ -104,7 +104,7 @@ This does not change the old failed record to **Imported**, so keep its error ev
 
 Open the execution and look at its trigger, progress, attempt, node, and related work, and whether another attempt is already queued. Queued work can be waiting for a free worker, a delayed retry, or a node that can start jobs. In a cluster, [Clustering](clustering.md#verifying-a-node-before-normal-use) lists the node checks. After a node failure, work waits for recovery of stale work.
 
-A cancelled job stops only when its worker receives the request. Check any external operation before submitting a replacement. In a cluster, [Clustering](clustering.md#investigating-a-disconnection) explains sending a missed signal again.
+A cancelled job stops only when its worker receives the request. Check any external operation before submitting a replacement. In a cluster, [Clustering](clustering.md#investigating-a-disconnection) explains what to check when a cancelled job keeps running.
 
 ## Media server does not show an imported file
 

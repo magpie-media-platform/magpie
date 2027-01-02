@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -361,7 +362,7 @@ internal sealed class ContentEndpointGroup : IApiEndpointGroup
         [FromBody] BulkContentPatchRequest request,
         CancellationToken cancellationToken)
     {
-        var (filterCriteria, error) = ParseFilter(filterService, request.Filter);
+        var (filterCriteria, error) = ParseFilter(filterService, request.Filter, request.TopLevelOnly);
         if (error is not null)
         {
             return FilterParseProblem(error);
@@ -388,7 +389,7 @@ internal sealed class ContentEndpointGroup : IApiEndpointGroup
         [FromBody] BulkContentDeleteRequest request,
         CancellationToken cancellationToken)
     {
-        var (filterCriteria, error) = ParseFilter(filterService, request.Filter);
+        var (filterCriteria, error) = ParseFilter(filterService, request.Filter, request.TopLevelOnly);
         if (error is not null)
         {
             return FilterParseProblem(error);
@@ -408,7 +409,7 @@ internal sealed class ContentEndpointGroup : IApiEndpointGroup
         [FromBody] BulkContentDeleteRequest request,
         CancellationToken cancellationToken)
     {
-        var (filterCriteria, error) = ParseFilter(filterService, request.Filter);
+        var (filterCriteria, error) = ParseFilter(filterService, request.Filter, request.TopLevelOnly);
         if (error is not null)
         {
             return FilterParseProblem(error);
@@ -640,7 +641,8 @@ internal sealed class ContentEndpointGroup : IApiEndpointGroup
 
     private static (ContentFilterCriteria? Criteria, MagpieQlParseError? Error) ParseFilter(
         IFilterService filterService,
-        string? filter)
+        string? filter,
+        bool topLevelOnly = false)
     {
         if (string.IsNullOrWhiteSpace(filter))
         {
@@ -651,6 +653,17 @@ internal sealed class ContentEndpointGroup : IApiEndpointGroup
         if (!parseResult.IsSuccess)
         {
             return (null, parseResult.Error);
+        }
+
+        if (topLevelOnly && parseResult.Value is { } parsed)
+        {
+            return (parsed with
+            {
+                ContentHierarchyItem = new()
+                {
+                    And = parsed.ContentHierarchyItem.And.Select(item => item with { RootLevelOnly = true })
+                }
+            }, null);
         }
 
         return (parseResult.Value, null);

@@ -82,66 +82,6 @@ internal sealed class ReleaseSearchService(
         return identity ?? $"{release.IndexerId:D}:{release.ExternalId}:{release.Title}";
     }
 
-    private static bool RefersToSameRelease(Release left, Release right)
-    {
-        var leftKeys = NormalizedIdentityKeys(left);
-        var rightKeys = NormalizedIdentityKeys(right);
-        var leftImmutableKeys = ImmutableIdentityKeys(leftKeys);
-        var rightImmutableKeys = ImmutableIdentityKeys(rightKeys);
-        if (leftImmutableKeys.Count > 0 && rightImmutableKeys.Count > 0)
-        {
-            return leftImmutableKeys.Overlaps(rightImmutableKeys);
-        }
-
-        return leftKeys.Overlaps(rightKeys) || SourceIdentities(left).Overlaps(SourceIdentities(right));
-    }
-
-    private static HashSet<(string Authority, string Value)> NormalizedIdentityKeys(Release release) =>
-        release.IdentityKeys
-            .Where(key => !string.IsNullOrWhiteSpace(key.Authority) && !string.IsNullOrWhiteSpace(key.Value))
-            .Select(key => (
-                key.Authority.Trim().ToLowerInvariant(),
-                key.Value.Trim().ToLowerInvariant()))
-            .ToHashSet();
-
-    private static HashSet<(string Authority, string Value)> ImmutableIdentityKeys(
-        HashSet<(string Authority, string Value)> keys) =>
-        keys.Where(key => key.Authority != "fallback" &&
-            !key.Authority.StartsWith("indexer:", StringComparison.Ordinal)).ToHashSet();
-
-    private static HashSet<(Guid IndexerId, string? ExternalId, Uri? InfoUrl)> SourceIdentities(Release release)
-    {
-        var identities = new HashSet<(Guid IndexerId, string? ExternalId, Uri? InfoUrl)>();
-        foreach (var source in release.Sources)
-        {
-            AddSourceIdentity(identities, source.IndexerId, source.ExternalId, source.InfoUrl);
-        }
-
-        AddSourceIdentity(identities, release.IndexerId, release.ExternalId, release.InfoUrl);
-        return identities;
-    }
-
-    private static void AddSourceIdentity(
-        HashSet<(Guid IndexerId, string? ExternalId, Uri? InfoUrl)> identities,
-        Guid? indexerId,
-        string? externalId,
-        Uri? infoUrl)
-    {
-        if (indexerId is not { } value)
-        {
-            return;
-        }
-
-        if (!string.IsNullOrWhiteSpace(externalId))
-        {
-            identities.Add((value, externalId, null));
-        }
-        else if (infoUrl is not null)
-        {
-            identities.Add((value, null, infoUrl));
-        }
-    }
-
     private static Dictionary<Guid, string> IndexerNamesById(IEnumerable<Indexer> indexers) =>
         indexers.ToDictionary(i => i.Id, i => i.Name);
 
@@ -977,7 +917,6 @@ internal sealed class ReleaseSearchService(
             var contentItemId = contentItem.Id;
 
             var retainedReleaseIds = new HashSet<Guid>();
-            var rejectedReleaseIds = new HashSet<Guid>();
             var actionableHierarchyItemIds = new HashSet<Guid>();
             var engineExecution = await queryExecutor.ExecutePlanAsync(
                 plan,
@@ -992,7 +931,6 @@ internal sealed class ReleaseSearchService(
                     $"The search will query indexer {name}."),
                 useCache: !force,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
-            var result = engineExecution.ExecutedRoutes;
             if (engineExecution is { ConnectionsAttempted: 0, Warning: { } reason })
             {
                 activity?.SetTag("terminal_reason", reason);
@@ -1016,17 +954,14 @@ internal sealed class ReleaseSearchService(
             {
                 persistActivity?.SetTag("release_count", releaseCount);
                 await PersistReleasesAsync(
-                    result,
                     item,
-                    context,
                     retainedReleaseIds,
-                    rejectedReleaseIds,
                     actionableHierarchyItemIds,
                     userId,
                     engineExecution.Results,
                     cancellationToken).ConfigureAwait(false);
                 persistActivity?.SetTag("retained_count", retainedReleaseIds.Count);
-                persistActivity?.SetTag("rejected_count", rejectedReleaseIds.Count);
+                persistActivity?.SetTag("rejected_count", engineExecution.RejectedReleases.Count);
             }
 
             if (engineExecution.ConnectionsSucceeded == 0)
@@ -1051,9 +986,22 @@ internal sealed class ReleaseSearchService(
                         sort: null,
                         cancellationToken).ConfigureAwait(false);
 
+                    var rejectedReleaseIds = new HashSet<Guid>();
+                    if (engineExecution.Partial && engineExecution.RejectedReleases.Count > 0)
+                    {
+                        var stored = await releaseRepository.QueryAllAsync(
+                            new ReleaseQuery { ContentHierarchyItemId = item.Id },
+                            cancellationToken: cancellationToken).ConfigureAwait(false);
+                        foreach (var rejected in engineExecution.RejectedReleases)
+                        {
+                            rejectedReleaseIds.UnionWith(rejected.FindSameReleases(stored)
+                                .Select(release => release.Id));
+                        }
+                    }
+
                     foreach (var scope in scopedReleases.Where(scope => scope.Status == ReleaseScopeStatus.Matched &&
-                        (rejectedReleaseIds.Contains(scope.ReleaseId) ||
-                            (!engineExecution.Partial && !retainedReleaseIds.Contains(scope.ReleaseId)))))
+                        !retainedReleaseIds.Contains(scope.ReleaseId) &&
+                        (!engineExecution.Partial || rejectedReleaseIds.Contains(scope.ReleaseId))))
                     {
                         await releaseScopeRepository.DeleteAsync(scope.Id, null, cancellationToken)
                             .ConfigureAwait(false);
@@ -1732,180 +1680,24 @@ internal sealed class ReleaseSearchService(
             contentHierarchyItemId);
     }
 
-    private async Task<Release?> FindStoredReleaseAsync(Release release, CancellationToken cancellationToken)
-    {
-        if (release.IndexerId is not { } indexerId || string.IsNullOrWhiteSpace(release.ExternalId))
-        {
-            return null;
-        }
-
-        var releases = await releaseRepository.QueryAsync(
-            new() { IndexerId = indexerId, ExternalId = release.ExternalId },
-            new() { PageNumber = 1, PageSize = 1 },
-            null,
-            cancellationToken).ConfigureAwait(false);
-
-        return releases.Items.FirstOrDefault();
-    }
-
     private async Task PersistReleasesAsync(
-        IReadOnlyList<ReleaseSearchPhase> phases,
         ContentHierarchyItem item,
-        ReleaseEvaluationContext evaluationContext,
         HashSet<Guid> retainedReleaseIds,
-        HashSet<Guid> rejectedReleaseIds,
         HashSet<Guid> actionableHierarchyItemIds,
         Guid? userId,
-        IReadOnlyList<EvaluatedRelease>? evaluatedResults,
+        IReadOnlyList<EvaluatedRelease> evaluatedResults,
         CancellationToken cancellationToken)
     {
         await transactionManager.ExecuteWithTransactionAsync(
             async _ =>
             {
                 var observedReleaseIds = new HashSet<Guid>();
-                var resolved = new List<(
-                    Release Release,
-                    IReadOnlyList<ContentFact> ReleaseFacts,
-                    ReleaseAssessment Assessment)>();
-                if (evaluatedResults is not null)
+                foreach (var acceptedObservation in evaluatedResults)
                 {
-                    resolved.AddRange(evaluatedResults.Select(result =>
-                        (result.Release, result.ReleaseFacts, result.Assessment)));
-                }
-                else
-                {
-                    foreach (var phase in phases)
-                    {
-                        foreach (var release in phase.Releases)
-                        {
-                            cancellationToken.ThrowIfCancellationRequested();
-                            ReleaseAssessment assessment;
-                            try
-                            {
-                                assessment = releaseEvaluationService.AssessMatch(
-                                    release,
-                                    phase.ReleaseFacts,
-                                    evaluationContext);
-                            }
-                            catch (Exception ex)
-                            {
-                                logger.LogWarning(
-                                    ex,
-                                    "The evaluation of release {ReleaseTitle} failed, " +
-                                    "so the search dropped this release",
-                                    release.Title);
-                                if (logger.IsEnabled(LogLevel.Trace))
-                                {
-                                    logger.LogTrace(
-                                        "EVAL ReleaseSearch {EvaluationJson}",
-                                        JsonSerializer.Serialize(new
-                                        {
-                                            Mode = "Automatic",
-                                            ContentHierarchyItemId = item.Id,
-                                            ReleaseFacts = phase.ReleaseFacts,
-                                            MatchResult = (string?)null,
-                                            Disposition = "dropped-evaluation-failed",
-                                            Failure = ex.Message,
-                                        }));
-                                }
-
-                                if (await FindStoredReleaseAsync(release, cancellationToken).ConfigureAwait(false) is
-                                    { } failedRelease)
-                                {
-                                    rejectedReleaseIds.Add(failedRelease.Id);
-                                }
-
-                                continue;
-                            }
-
-                            var existingIndex = resolved.FindIndex(existing =>
-                                RefersToSameRelease(release, existing.Release));
-                            var disposition = "held";
-                            if (existingIndex < 0)
-                            {
-                                resolved.Add((release, phase.ReleaseFacts, assessment));
-                            }
-                            else if (assessment.MatchResult > resolved[existingIndex].Assessment.MatchResult)
-                            {
-                                resolved[existingIndex] = (release, phase.ReleaseFacts, assessment);
-                                disposition = "replaced";
-                            }
-                            else
-                            {
-                                disposition = "duplicate-weaker";
-                            }
-
-                            if (logger.IsEnabled(LogLevel.Trace))
-                            {
-                                logger.LogTrace(
-                                    "EVAL ReleaseSearch {EvaluationJson}",
-                                    JsonSerializer.Serialize(new
-                                    {
-                                        Mode = "Automatic",
-                                        ContentHierarchyItemId = item.Id,
-                                        StableIdentity = release.IdentityKeys
-                                            .Where(key =>
-                                                !string.IsNullOrWhiteSpace(key.Authority) &&
-                                                !string.IsNullOrWhiteSpace(key.Value))
-                                            .Select(key => new
-                                            {
-                                                key.Authority,
-                                                key.Value,
-                                            }),
-                                        ExternalFallback = new
-                                        {
-                                            release.IndexerId,
-                                            release.ExternalId,
-                                        },
-                                        ReleaseFacts = phase.ReleaseFacts,
-                                        MatchResult = assessment.MatchResult.ToString(),
-                                        Disposition = disposition,
-                                    }));
-                            }
-                        }
-                    }
-                }
-
-                foreach (var acceptedObservation in resolved)
-                {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (acceptedObservation.Assessment.MatchResult is not
                         (ReleaseMatchResult.Identity or ReleaseMatchResult.Confident))
                     {
-                        if (await FindStoredReleaseAsync(acceptedObservation.Release, cancellationToken)
-                            .ConfigureAwait(false) is
-                            { } rejectedRelease)
-                        {
-                            rejectedReleaseIds.Add(rejectedRelease.Id);
-                        }
-
-                        if (logger.IsEnabled(LogLevel.Trace))
-                        {
-                            logger.LogTrace(
-                                "EVAL ReleaseSearch {EvaluationJson}",
-                                JsonSerializer.Serialize(new
-                                {
-                                    Mode = "Automatic",
-                                    ContentHierarchyItemId = item.Id,
-                                    StableIdentity = acceptedObservation.Release.IdentityKeys
-                                        .Where(key =>
-                                            !string.IsNullOrWhiteSpace(key.Authority) &&
-                                            !string.IsNullOrWhiteSpace(key.Value))
-                                        .Select(key => new
-                                        {
-                                            key.Authority,
-                                            key.Value,
-                                        }),
-                                    ExternalFallback = new
-                                    {
-                                        acceptedObservation.Release.IndexerId,
-                                        acceptedObservation.Release.ExternalId,
-                                    },
-                                    ReleaseFacts = acceptedObservation.ReleaseFacts,
-                                    MatchResult = acceptedObservation.Assessment.MatchResult.ToString(),
-                                    Disposition = "dropped",
-                                }));
-                        }
-
                         continue;
                     }
 
@@ -2121,14 +1913,11 @@ internal sealed class ReleaseSearchService(
             contentHierarchyItemIds,
             storedReleases,
             cancellationToken).ConfigureAwait(false);
-        var downloadsByIndexerExternalId = ReleaseBlockList.BuildDownloadsByIndexerExternalId(
-            storedReleases,
-            downloadsByReleaseId);
         var logicalDownloadsByReleaseId = new Dictionary<Guid, Download>();
         foreach (var release in candidates.Select(candidate => candidate.Release))
         {
-            var latest = storedReleases
-                .Where(stored => downloadsByReleaseId.ContainsKey(stored.Id) && RefersToSameRelease(stored, release))
+            var latest = release.FindSameReleases(storedReleases)
+                .Where(stored => downloadsByReleaseId.ContainsKey(stored.Id))
                 .Select(stored => downloadsByReleaseId[stored.Id])
                 .MaxBy(download => download.CreatedAt);
             if (latest is not null)
@@ -2151,7 +1940,6 @@ internal sealed class ReleaseSearchService(
 
             var (acquisitionStatus, failureReason) = ReleaseBlockList.ResolveAcquisition(
                 logicalDownloadsByReleaseId,
-                downloadsByIndexerExternalId,
                 release);
             enriched[i] = candidate with
             {
